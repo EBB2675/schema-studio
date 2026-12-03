@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import WorkbenchIcon from "./components/WorkbenchIcon";
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Background, Controls, Handle, MarkerType, Panel, Position, ReactFlow, ReactFlowProvider, applyNodeChanges, useNodesInitialized, useReactFlow, type Node, type NodeProps } from "@xyflow/react";
 import { arrangeGraph } from "./utils/arrangeGraph";
 import { toPng } from "html-to-image";
@@ -8,6 +8,7 @@ import type { GraphExportHandle, GraphViewProps } from "./types/graph";
 import type { QuantityNode, UmlClassNode } from "./types/uml";
 import { useSelection } from "./store/selection";
 import { canvasEdges } from "./utils/canvasEdges";
+import { classFocusPadding } from "./utils/classFocusPadding";
 import { canvasPositionKey, createCanvasPositionStore } from "./utils/canvasPositions";
 import { placeNewNodes, type PlacedBox } from "./utils/canvasPlacement";
 import { NOMAD_EDIT_RULES, VOCAB_TERM, dtypeNameFor, type QuantityFormData } from "./components/quantityShared";
@@ -316,19 +317,17 @@ function FlowCanvas(props: FlowGraphProps) {
     });
   }
   const viewportDuration = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 280;
-  const zoomToClass = () => {
+  const focusClass = useCallback((id: string, duration = 0) => {
     const canvas = container.current?.getBoundingClientRect();
     const panel = container.current?.querySelector(".flow-focus-panel")?.getBoundingClientRect();
-    // Reserve the overlay's actual footprint, including wrapping on narrow canvases.
-    // Uniform padding can leave the actions at the bottom of a tall card behind it.
-    const bottom = canvas && panel ? canvas.bottom - panel.top + 16 : 32;
     void flow.fitView({
-      nodes: flow.getNodes().filter(node => node.id === focusedId),
-      padding: { top: "64px", right: "32px", bottom: `${bottom}px`, left: "32px" },
+      nodes: flow.getNodes().filter(node => node.id === id),
+      padding: classFocusPadding(canvas, panel?.top),
       maxZoom: 1,
-      duration: viewportDuration,
+      duration,
     });
-  };
+  }, [flow]);
+  const zoomToClass = () => { if (focusedId) focusClass(focusedId, viewportDuration); };
   const visibleNodes = nodes.map(node => ({ ...node,
     className: focusedId ? (neighborhood.has(node.id) ? "is-related" : "is-unrelated") : "",
   }));
@@ -345,7 +344,8 @@ function FlowCanvas(props: FlowGraphProps) {
       if (previous && width > 0 && height > 0) {
         if (width < 650 && previous.width >= 650) {
           const selected = latest.current.selectedClassId;
-          void flow.fitView({ nodes: selected ? flow.getNodes().filter(node => node.id === selected) : undefined, padding: 0.3, maxZoom: 1 });
+          if (selected) focusClass(selected);
+          else void flow.fitView({ padding: 0.3, maxZoom: 1 });
           previous = { width, height };
           return;
         }
@@ -356,7 +356,7 @@ function FlowCanvas(props: FlowGraphProps) {
     });
     observer.observe(element);
     return () => observer.disconnect();
-  }, [flow]);
+  }, [flow, focusClass]);
 
   const context = { ...props, onRenameClass: async (id: string, name: string) => {
     const position = flow.getNode(id)?.position;
