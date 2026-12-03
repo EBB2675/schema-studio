@@ -316,6 +316,19 @@ function FlowCanvas(props: FlowGraphProps) {
     });
   }
   const viewportDuration = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 280;
+  const zoomToClass = () => {
+    const canvas = container.current?.getBoundingClientRect();
+    const panel = container.current?.querySelector(".flow-focus-panel")?.getBoundingClientRect();
+    // Reserve the overlay's actual footprint, including wrapping on narrow canvases.
+    // Uniform padding can leave the actions at the bottom of a tall card behind it.
+    const bottom = canvas && panel ? canvas.bottom - panel.top + 16 : 32;
+    void flow.fitView({
+      nodes: flow.getNodes().filter(node => node.id === focusedId),
+      padding: { top: "64px", right: "32px", bottom: `${bottom}px`, left: "32px" },
+      maxZoom: 1,
+      duration: viewportDuration,
+    });
+  };
   const visibleNodes = nodes.map(node => ({ ...node,
     className: focusedId ? (neighborhood.has(node.id) ? "is-related" : "is-unrelated") : "",
   }));
@@ -363,7 +376,7 @@ function FlowCanvas(props: FlowGraphProps) {
       setPositionError(!positionStore.save());
     }} onNodeClick={(_, node) => { selectClass(node.data.cls, props); props.onInspect?.(); }} onPaneClick={() => { props.onClearSelection?.(); useSelection.getState().setSelected(null); }} nodesConnectable={false} deleteKeyCode={null} zoomOnDoubleClick={false} minZoom={0.05} maxZoom={2} colorMode={props.theme ?? "light"} fitView fitViewOptions={{ maxZoom: 1, padding: 0.25 }}>
       {positionError && <Panel position="bottom-center" className="flow-position-error" role="status">Could not save box positions in this browser.</Panel>}
-      {focusedId && <Panel position="bottom-right" className="flow-focus-panel"><span>Related to <strong>{classes.find(cls => cls.id === focusedId)?.name}</strong></span><button type="button" onClick={() => { void flow.fitView({ nodes: nodes.filter(node => node.id === focusedId), padding: 0.3, maxZoom: 1, duration: viewportDuration }); }}>Zoom to class</button><button type="button" onClick={() => { props.onClearSelection?.(); useSelection.getState().setSelected(null); void flow.fitView({ maxZoom: 1, padding: 0.25, duration: viewportDuration }); }}>Show all</button></Panel>}
+      {focusedId && <Panel position="bottom-right" className="flow-focus-panel"><span>Related to <strong>{classes.find(cls => cls.id === focusedId)?.name}</strong></span><button type="button" onClick={zoomToClass}>Zoom to class</button><button type="button" onClick={() => { props.onClearSelection?.(); useSelection.getState().setSelected(null); void flow.fitView({ maxZoom: 1, padding: 0.25, duration: viewportDuration }); }}>Show all</button></Panel>}
       <Background gap={24} size={1} /><Controls showInteractive={false} position="bottom-left" />
       <Panel position="top-right" className="flow-actions"><button onClick={() => setLayoutVersion(v => v + 1)}>Arrange</button>{classes.length === 0 && props.editableMode && <button className="flow-primary" onClick={() => setAddingClass(v => !v)}>+ Add class</button>}{classes.length === 0 && addingClass && props.editableMode && (props.mobile ? <MobileEditSheet title="Add class" onClose={() => setAddingClass(false)}><NewClassForm props={props} onClose={() => setAddingClass(false)} /></MobileEditSheet> : <NewClassForm props={props} onClose={() => setAddingClass(false)} />)}</Panel>
       <Panel position="bottom-center" className="flow-hint">{layoutError || (props.editableMode ? (touchEditing() ? "Tap to edit · Drag to move · Pinch to zoom" : "Double-click to edit · Drag to move · Scroll to zoom") : "Select a class to explore")}</Panel>
