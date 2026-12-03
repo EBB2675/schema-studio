@@ -137,10 +137,29 @@ test('renamed and added classes remain navigable in the package sidebar', async 
   await sidebar.getByRole('button', { name: renamed, exact: true }).click();
   await expect(page.locator('.flow-title').filter({ hasText: renamed })).toBeVisible();
 
-  // At the CI viewport, fitting the entire graph can place the class actions
-  // behind the selection panel. Focus the card using the normal canvas control.
+  const renamedCard = page.locator('.flow-class').filter({ has: page.locator('.flow-title').getByText(renamed, { exact: true }) });
+  const cardClearsPanel = async () => {
+    const card = await renamedCard.boundingBox();
+    const panel = await page.locator('.flow-focus-panel').boundingBox();
+    return card && panel ? card.y + card.height <= panel.y : false;
+  };
   await page.getByRole('button', { name: 'Zoom to class', exact: true }).click();
-  await page.locator('.flow-class').filter({ has: page.locator('.flow-title').getByText(renamed, { exact: true }) }).getByRole('button', { name: '+ Add subclass', exact: true }).click();
+  await expect.poll(cardClearsPanel).toBe(true);
+  // Cross the automatic-focus breakpoint while keeping the desktop drawers open.
+  await page.setViewportSize({ width: 1800, height: 900 });
+  const canvas = page.locator('.flow-editor');
+  let wideCanvasWidth = 0;
+  await expect.poll(async () => {
+    wideCanvasWidth = (await canvas.boundingBox())?.width ?? 0;
+    return wideCanvasWidth;
+  }).toBeGreaterThan(650);
+  await page.setViewportSize({ width: Math.round(1800 - wideCanvasWidth + 600), height: 900 });
+  await expect.poll(async () => (await canvas.boundingBox())?.width ?? 0).toBeLessThan(650);
+  await expect.poll(cardClearsPanel, { message: 'Automatic narrow-canvas focus clears the selection panel' }).toBe(true);
+
+  await page.getByRole('button', { name: 'Zoom to class', exact: true }).click();
+  await expect.poll(cardClearsPanel, { message: 'Zoom to class keeps the whole card above the selection panel' }).toBe(true);
+  await renamedCard.getByRole('button', { name: '+ Add subclass', exact: true }).click();
   const form = page.getByRole('form', { name: 'Add subclass', exact: true });
   await form.getByRole('textbox', { name: 'Name', exact: true }).fill('ReviewAddedClass');
   await form.getByRole('button', { name: 'Add subclass', exact: true }).click();

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import WorkbenchIcon from "./components/WorkbenchIcon";
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Background, Controls, Handle, MarkerType, Panel, Position, ReactFlow, ReactFlowProvider, applyNodeChanges, useNodesInitialized, useReactFlow, type Node, type NodeProps } from "@xyflow/react";
 import { arrangeGraph } from "./utils/arrangeGraph";
 import { toPng } from "html-to-image";
@@ -8,6 +8,7 @@ import type { GraphExportHandle, GraphViewProps } from "./types/graph";
 import type { QuantityNode, UmlClassNode } from "./types/uml";
 import { useSelection } from "./store/selection";
 import { canvasEdges } from "./utils/canvasEdges";
+import { classFocusPadding } from "./utils/classFocusPadding";
 import { canvasPositionKey, createCanvasPositionStore } from "./utils/canvasPositions";
 import { placeNewNodes, type PlacedBox } from "./utils/canvasPlacement";
 import { NOMAD_EDIT_RULES, VOCAB_TERM, dtypeNameFor, type QuantityFormData } from "./components/quantityShared";
@@ -316,6 +317,17 @@ function FlowCanvas(props: FlowGraphProps) {
     });
   }
   const viewportDuration = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 280;
+  const focusClass = useCallback((id: string, duration = 0) => {
+    const canvas = container.current?.getBoundingClientRect();
+    const panel = container.current?.querySelector(".flow-focus-panel")?.getBoundingClientRect();
+    void flow.fitView({
+      nodes: flow.getNodes().filter(node => node.id === id),
+      padding: classFocusPadding(canvas, panel?.top),
+      maxZoom: 1,
+      duration,
+    });
+  }, [flow]);
+  const zoomToClass = () => { if (focusedId) focusClass(focusedId, viewportDuration); };
   const visibleNodes = nodes.map(node => ({ ...node,
     className: focusedId ? (neighborhood.has(node.id) ? "is-related" : "is-unrelated") : "",
   }));
@@ -332,7 +344,8 @@ function FlowCanvas(props: FlowGraphProps) {
       if (previous && width > 0 && height > 0) {
         if (width < 650 && previous.width >= 650) {
           const selected = latest.current.selectedClassId;
-          void flow.fitView({ nodes: selected ? flow.getNodes().filter(node => node.id === selected) : undefined, padding: 0.3, maxZoom: 1 });
+          if (selected) focusClass(selected);
+          else void flow.fitView({ padding: 0.3, maxZoom: 1 });
           previous = { width, height };
           return;
         }
@@ -343,7 +356,7 @@ function FlowCanvas(props: FlowGraphProps) {
     });
     observer.observe(element);
     return () => observer.disconnect();
-  }, [flow]);
+  }, [flow, focusClass]);
 
   const context = { ...props, onRenameClass: async (id: string, name: string) => {
     const position = flow.getNode(id)?.position;
@@ -363,7 +376,7 @@ function FlowCanvas(props: FlowGraphProps) {
       setPositionError(!positionStore.save());
     }} onNodeClick={(_, node) => { selectClass(node.data.cls, props); props.onInspect?.(); }} onPaneClick={() => { props.onClearSelection?.(); useSelection.getState().setSelected(null); }} nodesConnectable={false} deleteKeyCode={null} zoomOnDoubleClick={false} minZoom={0.05} maxZoom={2} colorMode={props.theme ?? "light"} fitView fitViewOptions={{ maxZoom: 1, padding: 0.25 }}>
       {positionError && <Panel position="bottom-center" className="flow-position-error" role="status">Could not save box positions in this browser.</Panel>}
-      {focusedId && <Panel position="bottom-right" className="flow-focus-panel"><span>Related to <strong>{classes.find(cls => cls.id === focusedId)?.name}</strong></span><button type="button" onClick={() => { void flow.fitView({ nodes: nodes.filter(node => node.id === focusedId), padding: 0.3, maxZoom: 1, duration: viewportDuration }); }}>Zoom to class</button><button type="button" onClick={() => { props.onClearSelection?.(); useSelection.getState().setSelected(null); void flow.fitView({ maxZoom: 1, padding: 0.25, duration: viewportDuration }); }}>Show all</button></Panel>}
+      {focusedId && <Panel position="bottom-right" className="flow-focus-panel"><span>Related to <strong>{classes.find(cls => cls.id === focusedId)?.name}</strong></span><button type="button" onClick={zoomToClass}>Zoom to class</button><button type="button" onClick={() => { props.onClearSelection?.(); useSelection.getState().setSelected(null); void flow.fitView({ maxZoom: 1, padding: 0.25, duration: viewportDuration }); }}>Show all</button></Panel>}
       <Background gap={24} size={1} /><Controls showInteractive={false} position="bottom-left" />
       <Panel position="top-right" className="flow-actions"><button onClick={() => setLayoutVersion(v => v + 1)}>Arrange</button>{classes.length === 0 && props.editableMode && <button className="flow-primary" onClick={() => setAddingClass(v => !v)}>+ Add class</button>}{classes.length === 0 && addingClass && props.editableMode && (props.mobile ? <MobileEditSheet title="Add class" onClose={() => setAddingClass(false)}><NewClassForm props={props} onClose={() => setAddingClass(false)} /></MobileEditSheet> : <NewClassForm props={props} onClose={() => setAddingClass(false)} />)}</Panel>
       <Panel position="bottom-center" className="flow-hint">{layoutError || (props.editableMode ? (touchEditing() ? "Tap to edit · Drag to move · Pinch to zoom" : "Double-click to edit · Drag to move · Scroll to zoom") : "Select a class to explore")}</Panel>
