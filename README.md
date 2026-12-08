@@ -86,7 +86,7 @@ The test runner starts and stops its own preview server on port 4173 and does no
 
 ### Manual production validation
 
-In **Actions → Production validation → Run workflow**, select the branch to validate. For PR #172, select `fix/class-focus-viewport`. GitHub exposes manual dispatch once this workflow exists on the default branch (`develop`); the selected branch must also contain the workflow.
+In **Actions → Production validation → Run workflow**, select the branch to validate. GitHub exposes manual dispatch once this workflow exists on the default branch (`develop`); the selected branch must also contain the workflow.
 
 This runs the same reusable CI gate and production build job used by the nightly deployment, with freshly resolved upstream schemas. It does not configure or deploy Pages, and it has only `contents: read` repository permissions. The Pages caller requests a Pages artifact through the reusable workflow input; manual dispatch does not expose that input. Use **Production validation**, not **GitHub Pages**, for a validation-only run.
 
