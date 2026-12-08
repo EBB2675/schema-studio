@@ -5,13 +5,14 @@ import { classFocusPadding } from '../src/utils/classFocusPadding';
 const card = { x: 0, y: 0, width: 290, height: 600 };
 
 describe('class focus padding', () => {
-  it('keeps a tall card above the panel on a narrow canvas', () => {
+  it.each([600, 900, 2400])('keeps a %ipx card above the panel on a narrow canvas', height => {
+    const card = { x: -180, y: 450, width: 290, height };
     const canvas = { width: 600, height: 700, bottom: 800 };
     const panelTop = 610;
     const padding = classFocusPadding(canvas, panelTop);
     const viewport = getViewportForBounds(card, canvas.width, canvas.height, 0.05, 1, padding);
-    expect(viewport.y + card.height * viewport.zoom).toBeLessThanOrEqual(panelTop - 100 - 16);
-    expect(viewport.y).toBeGreaterThanOrEqual(64);
+    expect(viewport.y + (card.y + card.height) * viewport.zoom).toBeLessThanOrEqual(panelTop - 100 - 16);
+    expect(viewport.y + card.y * viewport.zoom).toBeGreaterThanOrEqual(64);
   });
 
   it.each([
