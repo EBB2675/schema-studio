@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import WorkbenchIcon from "./components/WorkbenchIcon";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Background, Controls, Handle, MarkerType, Panel, Position, ReactFlow, ReactFlowProvider, applyNodeChanges, useNodesInitialized, useReactFlow, type Node, type NodeProps } from "@xyflow/react";
+import { Background, Controls, Handle, MarkerType, Panel, Position, ReactFlow, ReactFlowProvider, applyNodeChanges, useNodesInitialized, useReactFlow, getViewportForBounds, type Node, type NodeProps } from "@xyflow/react";
 import { arrangeGraph } from "./utils/arrangeGraph";
 import { toPng } from "html-to-image";
 import type { GraphExportHandle, GraphViewProps } from "./types/graph";
@@ -166,6 +166,8 @@ function ClassCard({ data, selected }: NodeProps<CardNode>) {
   </article>;
 }
 const nodeTypes = { schemaClass: ClassCard };
+// A new options object on each render can overwrite a queued imperative fitView.
+const initialFitViewOptions = { maxZoom: 1, padding: 0.25 };
 
 export function NewClassForm({ props, parent, onClose }: { props: FlowGraphProps; parent?: UmlClassNode; onClose: () => void }) {
   const [name, setName] = useState("");
@@ -320,12 +322,15 @@ function FlowCanvas(props: FlowGraphProps) {
   const focusClass = useCallback((id: string, duration = 0) => {
     const canvas = container.current?.getBoundingClientRect();
     const panel = container.current?.querySelector(".flow-focus-panel")?.getBoundingClientRect();
-    void flow.fitView({
-      nodes: flow.getNodes().filter(node => node.id === id),
-      padding: classFocusPadding(canvas, panel?.top),
-      maxZoom: 1,
-      duration,
-    });
+    const node = flow.getNode(id);
+    if (!canvas || canvas.width <= 0 || canvas.height <= 0 || !node) return;
+    // Apply the focus directly: fitView queues a node update, during which a
+    // render can replace the requested node/padding with the initial fit options.
+    const viewport = getViewportForBounds(
+      flow.getNodesBounds([node]), canvas.width, canvas.height, 0.05, 1,
+      classFocusPadding(canvas, panel?.top),
+    );
+    void flow.setViewport(viewport, { duration });
   }, [flow]);
   const zoomToClass = () => { if (focusedId) focusClass(focusedId, viewportDuration); };
   const visibleNodes = nodes.map(node => ({ ...node,
@@ -374,7 +379,7 @@ function FlowCanvas(props: FlowGraphProps) {
     })} onNodeDragStop={(_, node, moved) => {
       [...moved, node].forEach(n => positions.current.set(n.id, { ...n.position }));
       setPositionError(!positionStore.save());
-    }} onNodeClick={(_, node) => { selectClass(node.data.cls, props); props.onInspect?.(); }} onPaneClick={() => { props.onClearSelection?.(); useSelection.getState().setSelected(null); }} nodesConnectable={false} deleteKeyCode={null} zoomOnDoubleClick={false} minZoom={0.05} maxZoom={2} colorMode={props.theme ?? "light"} fitView fitViewOptions={{ maxZoom: 1, padding: 0.25 }}>
+    }} onNodeClick={(_, node) => { selectClass(node.data.cls, props); props.onInspect?.(); }} onPaneClick={() => { props.onClearSelection?.(); useSelection.getState().setSelected(null); }} nodesConnectable={false} deleteKeyCode={null} zoomOnDoubleClick={false} minZoom={0.05} maxZoom={2} colorMode={props.theme ?? "light"} fitView fitViewOptions={initialFitViewOptions}>
       {positionError && <Panel position="bottom-center" className="flow-position-error" role="status">Could not save box positions in this browser.</Panel>}
       {focusedId && <Panel position="bottom-right" className="flow-focus-panel"><span>Related to <strong>{classes.find(cls => cls.id === focusedId)?.name}</strong></span><button type="button" onClick={zoomToClass}>Zoom to class</button><button type="button" onClick={() => { props.onClearSelection?.(); useSelection.getState().setSelected(null); void flow.fitView({ maxZoom: 1, padding: 0.25, duration: viewportDuration }); }}>Show all</button></Panel>}
       <Background gap={24} size={1} /><Controls showInteractive={false} position="bottom-left" />

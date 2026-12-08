@@ -22,95 +22,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  verify:
+  build:
     permissions:
       contents: read
-    uses: ./.github/workflows/ci.yml
-
-  build:
-    needs: verify
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v10.2.0
-        with:
-          enable-cache: true
-          # nomad-lab is a large download; keep it between runs.
-          cache-dependency-glob: |
-            uv.lock
-            environments/*/uv.lock
-
-      - name: Set up Node
-        uses: actions/setup-node@v7
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      - name: Set up the app environment
-        run: uv sync --locked --python 3.11
-
-      - name: Set up the schema environments
-        run: |
-          # Each environment follows a git branch of its schema package: move the lock to the
-          # latest commit of that branch (only the schema package), then install.
-          for entry in nomad-simulations:nomad-simulations nomad-measurements:nomad-measurements \
-                       bam-masterdata:bam-masterdata bam-masterdata-v1:bam-masterdata; do
-            environment="${entry%%:*}"
-            package="${entry##*:}"
-            uv lock --upgrade-package "$package" --project "environments/$environment"
-            uv sync --locked --project "environments/$environment"
-          done
-
-      - name: Install the frontend
-        run: npm --prefix web ci
-
-      - name: Build the static frontend
-        run: npm --prefix web run build:pages
-
-      - name: Build the snapshots
-        env:
-          SCHEMA_STUDIO_HOME: ${{ runner.temp }}/schema-studio-home
-        run: .venv/bin/python scripts/build_snapshots.py --out web/dist/data --graphs
-
-      - name: Install Chromium
-        working-directory: web
-        run: npx playwright install --with-deps chromium
-
-      - name: Smoke-test the full deployment artifact
-        run: npm --prefix web run test:smoke
-
-      - name: Upload browser failure diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: smoke-pages
-          path: |
-            web/playwright-report/
-            web/test-results/
-          retention-days: 7
-          if-no-files-found: ignore
-
-      - name: Report the site size
-        run: |
-          {
-            echo "### Static site"
-            echo '```'
-            du -sh web/dist web/dist/assets web/dist/pyodide web/dist/data
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Configure Pages
-        uses: actions/configure-pages@v6
-
-      - name: Upload the site
-        uses: actions/upload-pages-artifact@v5
-        with:
-          path: web/dist
+    uses: ./.github/workflows/production-validation.yml
+    with:
+      upload_pages_artifact: true
 
   deploy:
     needs: build
@@ -119,6 +36,9 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Configure Pages
+        uses: actions/configure-pages@v6
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5

@@ -145,6 +145,11 @@ test('renamed and added classes remain navigable in the package sidebar', async 
   };
   await page.getByRole('button', { name: 'Zoom to class', exact: true }).click();
   await expect.poll(cardClearsPanel).toBe(true);
+  // Exercise a card that grows beyond the canvas, independently of upstream fields.
+  await renamedCard.evaluate(card => { card.style.minHeight = '900px'; });
+  await page.getByRole('button', { name: 'Zoom to class', exact: true }).click();
+  await expect.poll(cardClearsPanel, { message: 'A tall class stays above the selection panel' }).toBe(true);
+  await renamedCard.evaluate(card => { card.style.removeProperty('min-height'); });
   // Cross the automatic-focus breakpoint while keeping the desktop drawers open.
   await page.setViewportSize({ width: 1800, height: 900 });
   const canvas = page.locator('.flow-editor');
