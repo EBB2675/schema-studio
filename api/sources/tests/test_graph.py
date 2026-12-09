@@ -459,11 +459,9 @@ def test_graph_adapter_and_edits_use_the_standard_library_only():
     """They run in the browser (Pyodide), so they may import nothing but the standard library."""
     sources = PROJECT_ROOT / "api" / "sources"
     code = (
-        "import importlib.util, json, sys\n"
-        "def load(name):\n"
-        f"    spec = importlib.util.spec_from_file_location(name, {str(sources)!r} + '/' + name + '.py')\n"
-        "    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module); return module\n"
-        "graph, edits = load('graph'), load('edits')\n"
+        "import json, sys\n"
+        f"sys.path.insert(0, {str(sources.parent)!r})\n"
+        "from sources import graph, edits\n"
         "schema = {'default_prefix': 'nomadsim', 'classes': {'m.A': {'name': 'm.A', 'title': 'A', 'attributes': {'x': {'name': 'x', "
         "'annotations': {'source_kind': 'quantity', 'display_dtype': 'str'}}, 'p': {'name': 'p', 'required': True, "
         "'annotations': {'source_kind': 'property', 'source_property_code': 'P', 'source_annotations': '{}'}}}}, "
@@ -475,13 +473,13 @@ def test_graph_adapter_and_edits_use_the_standard_library_only():
         "result = graph.build_graph(edited, {'modules': [{'name': 'm', 'classes': ['m.A', 'm.V']}]}, 'm')\n"
         "json.dumps([result, stored, conflicts])\n"
         "print(len(result['nodes']), len(applied), len(conflicts))\n"
-        "print(sorted({n.split('.')[0] for n in sys.modules} - set(sys.stdlib_module_names) - {'graph', 'edits', '__main__'}))\n"
+        "print(sorted({n.split('.')[0] for n in sys.modules} - set(sys.stdlib_module_names) - {'sources', '__main__'}))\n"
     )
     # -S: no site packages at all, so anything outside the standard library fails to import.
     out = subprocess.run([sys.executable, "-I", "-S", "-c", code], capture_output=True, text=True, check=True)
     # A, its two quantities, V and its term, and B with A's two quantities.
     assert out.stdout.split("\n")[:2] == ["8 2 0", "[]"]
-    for name in ("graph.py", "edits.py", "core.py"):
+    for name in ("graph.py", "edits.py", "nomad_types.py", "core.py"):
         source = (sources / name).read_text(encoding="utf-8")
         for forbidden in ("fastapi", "sqlite3", "linkml_runtime", "extractor", "yaml", "pydantic"):
             assert f"import {forbidden}" not in source and f"from {forbidden}" not in source
@@ -492,7 +490,7 @@ def test_core_runs_as_a_package_without_site_packages(tmp_path):
     package = tmp_path / "schema_core"
     package.mkdir()
     (package / "__init__.py").write_text("")
-    for name in ("graph.py", "edits.py", "core.py", "linkml_yaml.py"):
+    for name in ("graph.py", "edits.py", "nomad_types.py", "core.py", "linkml_yaml.py"):
         shutil.copy(PROJECT_ROOT / "api" / "sources" / name, package / name)
     code = (
         "import json, sys\n"

@@ -379,17 +379,21 @@ def test_runtime_semantics_and_reference_edits_survive_export():
     with pytest.raises(EditError, match='still used'):
         edit('remove_class', f'{M}.Target')
     edit('rename_class', f'{M}.Target', new_name='Renamed')
+    assert attrs['ref']['annotations']['display_dtype'] == 'Reference[mod.Renamed.value]'
     edit('rename_attribute', f'{M}.Renamed', attribute='value', new_name='new_value')
     ref_annotations = attrs['ref']['annotations']
     assert ref_annotations['reference_target_section'] == f'{M}.Renamed'
     assert ref_annotations['reference_target_quantity'] == 'new_value'
+    assert ref_annotations['display_dtype'] == 'Reference[mod.Renamed.new_value]'
+    assert schema['annotations']['schema_validation_status'] == 'not_validated_after_edits'
+    assert any('represented conceptually' in row['reason'] and 'serialization' in row['reason'] for row in result.report)
     with pytest.raises(EditError, match='still used'):
         edit('remove_attribute', f'{M}.Renamed', attribute='new_value')
     edit('set_range', f'{M}.C', attribute='ref', dtype='float')
     assert attrs['ref']['range'] == 'double'
     assert 'reference_target_section' not in attrs['ref']['annotations']
     loaded = yaml.safe_load(dump_yaml(schema, profile='p', source={}, tools={}))
-    assert json.loads(loaded['annotations']['conversion_report']) == result.report
+    assert json.loads(loaded['annotations']['source_conversion_report']) == result.report
     assert loaded['classes'][f'{M}.C']['attributes']['computed']['annotations'] == attrs['computed']['annotations']
 
 
@@ -420,15 +424,12 @@ def test_unsupported_datatypes_have_explicit_ranges_and_exported_diagnostics(dty
     assert result.schema['classes']['Any']['class_uri'] == 'linkml:Any'
     assert all(row['path'] == f'{M}.C.value' for row in result.report)
     assert any('unmapped source type' in row['reason'] for row in result.report)
-    assert json.loads(result.schema['annotations']['conversion_report']) == result.report
+    assert json.loads(result.schema['annotations']['source_conversion_report']) == result.report
 
 
-def test_any_installed_validator_limitation_is_explicit():
-    from linkml_runtime.processing.referencevalidator import ReferenceValidator
+def test_any_representation_diagnostics_are_portable():
     result = convert_nomad(document([cls('C', [quantity('value', 'custom.Unknown')])]))
-    validator = ReferenceValidator(view(result.schema))
-    assert validator.validate({'value': 42}, target=f'{M}.C').results
-    assert any('does not accept all scalar or list values' in row['reason'] for row in result.report)
+    assert any('depends on the consuming LinkML tool' in row['reason'] for row in result.report)
 
 
 def test_editor_datatypes_match_import_mapping():
@@ -440,14 +441,107 @@ def test_editor_datatypes_match_import_mapping():
         report = Report()
         _datatype(slot, spec['source_type'], 'C.value', report)
         assert slot['range'] == spec['range']
-        assert not report.rows
+        from api.sources.edits import _nomad_type_fields
+        dtype = next(name for name, value in NOMAD_DTYPES.items() if value == spec)
+        fields = _nomad_type_fields({}, 'quantity', {'dtype': dtype})
+        assert slot == {key: value for key, value in fields.items() if key != 'annotations'}
+        assert [row['reason'] for row in report.rows] == json.loads(fields['annotations'].get('datatype_conversion_limitations', '[]'))
 
 
-def test_multidimensional_instance_tooling_limit_does_not_flatten_schema():
-    from linkml_runtime.processing.referencevalidator import ReferenceValidator
+def test_multidimensional_schema_preserves_structure():
     result = convert_nomad(document([cls('C', [quantity('matrix', FLOAT64, shape=[2, 2])])]))
-    validator = ReferenceValidator(view(result.schema))
-    with pytest.raises(NotImplementedError, match='List of Lists'):
-        validator.validate({'matrix': [[1., 2.], [3., 4.]]}, target=f'{M}.C')
-    assert any('does not support nested lists' in row['reason'] for row in result.report)
+    assert any('depends on the consuming LinkML tool' in row['reason'] for row in result.report)
     assert result.schema['classes'][f'{M}.C']['attributes']['matrix']['array']['exact_number_dimensions'] == 2
+
+
+@pytest.mark.parametrize('dtype,low,high', [
+    ('int8', -128, 127), ('uint8', 0, 255), ('int16', -32768, 32767),
+    ('uint32', 0, 2**32-1), ('int64', -(2**63), 2**63-1), ('uint64', 0, 2**64-1),
+])
+def test_integer_width_limits(dtype, low, high):
+    result = convert_nomad(document([cls('C', [quantity('value', f'numpy.{dtype}')])]))
+    slot = result.schema['classes'][f'{M}.C']['attributes']['value']
+    assert (slot['minimum_value'], slot['maximum_value']) == (low, high)
+    assert not result.report
+
+
+@pytest.mark.parametrize('dtype,bound,low,high', [
+    ('int8', '[-1000,1000]', -128, 127), ('uint8', '[-50,100]', 0, 100),
+    ('int8', '(-2.5,2.5)', -2, 2), ('int8', '(-2,2)', -1, 1),
+    ('uint64', '[9007199254740993,18446744073709551614]', 9007199254740993, 18446744073709551614),
+    ('int64', '(9.007199254740992e15,)', 9007199254740993, 2**63-1),
+])
+def test_explicit_integer_bounds_intersect_width(dtype, bound, low, high):
+    raw = json.dumps(dict(type_kind='custom', type_data='Bounded', type_dtype=dtype, type_bound=bound))
+    result = convert_nomad(document([cls('C', [quantity('value', raw)])]))
+    slot = result.schema['classes'][f'{M}.C']['attributes']['value']
+    assert (slot['minimum_value'], slot['maximum_value']) == (low, high)
+    assert not result.report
+
+
+def test_relaxed_integer_bounds_do_not_replace_intrinsic_limits():
+    raw = json.dumps(dict(type_kind='custom', type_data='Bounded', type_dtype='uint8', type_bound='[1,10]', type_bound_clamp=True))
+    result = convert_nomad(document([cls('C', [quantity('value', raw)])]))
+    slot = result.schema['classes'][f'{M}.C']['attributes']['value']
+    assert (slot['minimum_value'], slot['maximum_value']) == (0, 255)
+    assert any('clamp' in row['reason'] for row in result.report)
+
+
+def test_unresolved_alias_and_empty_integer_intersection_are_reported():
+    raw = json.dumps(dict(type_kind='custom', type_data='Bounded', type_dtype='uint8', type_bound='[-10,-1]'))
+    result = convert_nomad(document([cls('C', [quantity('bad', raw), quantity('alias', 'numpy.uintp')])]))
+    assert any('empty intersection' in row['reason'] for row in result.report)
+    assert any('cannot be established' in row['reason'] for row in result.report)
+    slot = result.schema['classes'][f'{M}.C']['attributes']['alias']
+    assert slot['minimum_value'] == 0 and 'maximum_value' not in slot
+
+
+def test_reference_section_display_and_source_report_provenance():
+    from api.sources.edits import apply_edits
+    ref = dict(name='ref', kind='quantity', range=dict(kind='class', name=f'{M}.Target'), annotations={'display_dtype': 'Reference[mod.Target]'})
+    result = convert_nomad(document([cls('Target', []), cls('C', [ref])]))
+    original_report = result.schema['annotations']['source_conversion_report']
+    edited, applied, conflicts = apply_edits(result.schema, [dict(op='rename_class', target=f'{M}.Target', payload={'new_name': 'New'})], rules='nomad')
+    assert applied and not conflicts
+    annotations = edited['classes'][f'{M}.C']['attributes']['ref']['annotations']
+    assert annotations['display_dtype'] == 'Reference[mod.New]'
+    assert annotations['reference_target_section'] == f'{M}.New'
+    assert edited['annotations']['source_conversion_report'] == original_report
+    assert edited['annotations']['schema_validation_status'] == 'not_validated_after_edits'
+    assert result.schema['annotations']['schema_validation_status'].startswith('not_validated; source')
+    exported = dump_yaml(edited, profile='nomad-simulations', source={}, tools={}, edited=True, report=result.report)
+    assert 'report describes the original source' in exported
+    assert yaml.safe_load(exported)['annotations']['source_conversion_report'] == original_report
+
+
+@pytest.mark.parametrize('dtype,valid,invalid', [('int8', -128, -129), ('int8', 127, 128),
+    ('uint64', 2**64-1, 2**64), ('uint64', 0, -1)])
+def test_integer_width_constraints_validate_instances(dtype, valid, invalid):
+    from linkml_runtime.processing.referencevalidator import ReferenceValidator
+    result = convert_nomad(document([cls('C', [quantity('value', f'numpy.{dtype}')])]))
+    validator = ReferenceValidator(view(result.schema))
+    assert not validator.validate({'value': valid}, target=f'{M}.C').results
+    assert validator.validate({'value': invalid}, target=f'{M}.C').results
+
+
+def test_type_edits_replace_limits_and_keep_legacy_report_provenance():
+    from api.sources.edits import apply_edit
+    schema = convert_nomad(document([cls('C', [quantity('value', 'numpy.int64')])])).schema
+    annotations = schema['annotations']
+    original = annotations.pop('source_conversion_report')
+    annotations['conversion_report'] = original  # a saved snapshot from before the rename
+    slot = schema['classes'][f'{M}.C']['attributes']['value']
+    def change(dtype):
+        apply_edit(schema, dict(op='set_range', target=f'{M}.C', payload=dict(attribute='value', dtype=dtype)), rules='nomad')
+    change('uint8')
+    assert (slot['minimum_value'], slot['maximum_value']) == (0, 255)
+    change('uintp')
+    assert slot['minimum_value'] == 0 and 'maximum_value' not in slot
+    assert 'datatype_conversion_limitations' in slot['annotations']
+    change('float')
+    assert slot['range'] == 'double'
+    assert 'minimum_value' not in slot and 'maximum_value' not in slot
+    assert 'datatype_conversion_limitations' not in slot['annotations']
+    assert annotations['source_conversion_report'] == original
+    assert 'conversion_report' not in annotations
+    assert annotations['schema_validation_status'] == 'not_validated_after_edits'

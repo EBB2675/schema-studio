@@ -53,6 +53,8 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, NamedTuple
 
+from .nomad_types import NOMAD_DTYPES, datatype_fields
+
 OPS = (
     "add_class", "rename_class", "remove_class",
     "add_attribute", "rename_attribute", "remove_attribute",
@@ -78,35 +80,6 @@ class EditError(ValueError):
 
 
 # -------- profile rules --------
-
-def _nomad_type(kind: str, data: str) -> str:
-    """The extractor's text for a NOMAD datatype (`range.name`, annotation `source_type`)."""
-    return json.dumps({"type_data": data, "type_kind": kind}, sort_keys=True)
-
-
-# Editable NOMAD dtypes: the name offered, the NOMAD type, its LinkML range and
-# the text NOMAD shows for it (what the extractor puts in `display_dtype`).
-NOMAD_DTYPES: dict[str, dict[str, str]] = {
-    name: {"source_type": _nomad_type(kind, data), "range": linkml, "display": display}
-    for name, kind, data, linkml, display in (
-        ("bool", "python", "bool", "boolean", "m_bool(bool)"),
-        ("str", "python", "str", "string", "m_str(str)"),
-        ("datetime", "custom", "nomad.metainfo.data_type.Datetime", "datetime", "Datetime"),
-        ("int", "python", "int", "integer", "m_int32(int)"),
-        ("float", "python", "float", "double", "m_float64(float)"),
-        ("int32", "numpy", "int32", "integer", "m_int32(int32)"),
-        ("int64", "numpy", "int64", "integer", "m_int64(int64)"),
-        ("float32", "numpy", "float32", "float", "m_float32(float32)"),
-        ("float64", "numpy", "float64", "double", "m_float64(float64)"),
-    )
-}
-
-for _name in ("int8", "int16", "uint8", "uint16", "uint32", "uint64", "int_", "uint", "intp", "uintp", "byte", "short", "intc", "longlong", "ubyte", "ushort", "uintc", "ulonglong", "bool_", "str_"):
-    NOMAD_DTYPES[_name] = {
-        "source_type": _nomad_type("numpy", _name),
-        "range": {"bool_": "boolean", "str_": "string"}.get(_name, "integer"),
-        "display": _name,
-    }
 
 # openBIS data types and their LinkML ranges, as the bam-masterdata converter maps them.
 BAM_DATA_TYPES: dict[str, str | None] = {
@@ -343,12 +316,15 @@ def _nomad_type_fields(schema: Mapping[str, Any], kind: str, payload: Mapping[st
         spec = NOMAD_DTYPES.get(dtype)
         if spec is None:
             raise EditError("invalid", f"unsupported dtype {dtype!r}; supported: {', '.join(NOMAD_DTYPES)}")
+        source_type = json.loads(spec["source_type"])
+        fields, limitations = datatype_fields(source_type["type_kind"], source_type["type_data"])
         return {
-            "range": spec["range"],
+            **fields,
             "annotations": {
                 "source_range": _json_text({"kind": "datatype", "name": spec["source_type"]}),
                 "source_type": spec["source_type"],
                 "display_dtype": spec["display"],
+                **({"datatype_conversion_limitations": _json_text(limitations)} if limitations else {}),
             },
         }
     if kind == "subsection":
@@ -419,7 +395,7 @@ def _apply_type_fields(slot: dict[str, Any], fields: Mapping[str, Any]) -> None:
         slot.pop(key, None)
         if key in fields:
             slot[key] = fields[key]
-    for tag in ("source_range", "source_type", "display_dtype", "reference_kind", "reference_target_section", "reference_target_quantity"):
+    for tag in ("source_range", "source_type", "display_dtype", "reference_kind", "reference_target_section", "reference_target_quantity", "datatype_conversion_limitations"):
         _set_annotation(slot, tag, fields["annotations"].get(tag))
     if "display_card" in fields["annotations"]:
         _set_annotation(slot, "display_card", fields["annotations"]["display_card"])
@@ -531,6 +507,11 @@ def apply_edit(schema: dict[str, Any], edit: Mapping[str, Any], *, rules: str) -
     if not isinstance(payload, Mapping):
         raise EditError("invalid", "payload must be an object")
     handler(schema, target, payload, rules)
+    if rules == "nomad":
+        annotations = schema.setdefault("annotations", {})
+        if "conversion_report" in annotations:
+            annotations.setdefault("source_conversion_report", annotations.pop("conversion_report"))
+        annotations["schema_validation_status"] = "not_validated_after_edits"
 
 
 def apply_edits(
@@ -620,6 +601,16 @@ def _add_class(schema: dict[str, Any], target: str, payload: Mapping[str, Any], 
     classes[target] = cls
 
 
+def _refresh_reference_display(slot: dict[str, Any]) -> None:
+    target = annotation(slot, "reference_target_section")
+    if target:
+        label = ".".join(target.split(".")[-2:])
+        quantity = annotation(slot, "reference_target_quantity")
+        if quantity:
+            label += f".{quantity}"
+        _set_annotation(slot, "display_dtype", f"Reference[{label}]")
+
+
 def _rename_class(schema: dict[str, Any], target: str, payload: Mapping[str, Any], rules: str) -> None:
     classes = _classes(schema)
     cls = _class(schema, target)
@@ -657,6 +648,7 @@ def _rename_class(schema: dict[str, Any], target: str, payload: Mapping[str, Any
                 slot["range"] = new_name
             if annotation(slot, "reference_target_section") == target:
                 _set_annotation(slot, "reference_target_section", new_name)
+                _refresh_reference_display(slot)
             source_range = _json_annotation(slot, "source_range")
             if rules == "nomad" and source_range and source_range.get("kind") == "class" and source_range.get("name") == target:
                 source_range["name"] = new_name
@@ -764,6 +756,7 @@ def _rename_attribute(schema: dict[str, Any], target: str, payload: Mapping[str,
         for ref_slot in (other.get("attributes") or {}).values():
             if annotation(ref_slot, "reference_target_section") == target and annotation(ref_slot, "reference_target_quantity") == old:
                 _set_annotation(ref_slot, "reference_target_quantity", new)
+                _refresh_reference_display(ref_slot)
     # Keep the attribute's place in the order the source gave.
     for other in classes.values():
         hint = _json_annotation(other, "source_effective_attributes")

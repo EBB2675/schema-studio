@@ -118,6 +118,42 @@ def test_python_core_in_pyodide(site, tmp_path):
         module = profile["modules"][0]
         for op in ("sections", "graph", "linkml_yaml"):
             requests.append(_request(site, profile["key"], op, module["package"], stored=[], flags={"root": module["sections"][0]}))
+    # Snapshots travel to Pyodide as raw JSON text, never through JS Number.
+    # Exercise both imported bounds and bounds constructed by the bundled editor.
+    from api.sources.to_linkml import convert_nomad
+    from api.sources.linkml_yaml import export_name
+    import yaml
+
+    profile = _profile(site, "nomad-measurements")
+    module = profile["modules"][0]
+    snapshot = json.loads((site / module["snapshot"]).read_text())
+    document = snapshot["extraction"]
+    owner = document["classes"][0]
+    raw_type = json.dumps(dict(type_kind="custom", type_data="Bounded", type_dtype="uint64",
+                               type_bound="[9007199254740993,18446744073709551614]"))
+    owner["attributes"].append(dict(name="large_imported", kind="quantity", range=dict(kind="datatype", name=raw_type)))
+    owner["effective_attributes"].append(dict(name="large_imported", kind="quantity", declaring_class_id=owner["id"]))
+    conversion = convert_nomad(document)
+    snapshot.update(linkml=conversion.schema, report=conversion.report)
+    precision_path = "integer-precision.json"
+    (site / precision_path).write_text(json.dumps(snapshot))
+    for stored in ([], [
+        dict(op="add_attribute", target=owner["id"], payload=dict(name="large_unsigned", kind="quantity", dtype="uint64")),
+        dict(op="add_attribute", target=owner["id"], payload=dict(name="large_signed", kind="quantity", dtype="int64")),
+    ]):
+        request = _request(site, profile["key"], "linkml_yaml", module["package"], stored=stored)
+        request.update(snapshot=precision_path, snapshots=[precision_path])
+        requests.append(request)
+        exported = yaml.safe_load(_ask(site, request)["ok"])
+        attrs = exported["classes"][export_name(owner["id"])]["attributes"]
+        assert attrs["large_imported"]["minimum_value"] == 9007199254740993
+        assert attrs["large_imported"]["maximum_value"] == 18446744073709551614
+        if stored:
+            assert attrs["large_unsigned"]["maximum_value"] == 2**64 - 1
+            assert attrs["large_signed"]["minimum_value"] == -(2**63)
+            assert attrs["large_signed"]["maximum_value"] == 2**63 - 1
+            assert exported["annotations"]["schema_validation_status"] == "not_validated_after_edits"
+            assert exported["annotations"]["source_conversion_report"] == conversion.schema["annotations"]["source_conversion_report"]
     (tmp_path / "expected.json").write_text(json.dumps({"requests": requests, "answers": [_ask(site, request) for request in requests]}))
     pyodide = tmp_path / "pyodide-site"
     subprocess.run(["node", "scripts/copy-pyodide.mjs", str(pyodide)], cwd=WEB, check=True, capture_output=True)
