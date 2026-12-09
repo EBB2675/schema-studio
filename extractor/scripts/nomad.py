@@ -456,11 +456,12 @@ def extract(
                             if value is None:
                                 value = (getattr(item, "m_annotations", None) or {}).get(key)
                             if key == "derived" and hasattr(item, key):
-                                annotations[key] = value is not None and value is not False
+                                if value:
+                                    annotations[key] = True
                                 if (callable(value) and getattr(value, "__module__", None)
                                         and getattr(value, "__qualname__", None) and "<" not in value.__qualname__):
                                     annotations["derived_callable"] = identifier(value)
-                            elif key in ("use_full_storage", "variable", "flexible_unit"):
+                            elif key in ("use_full_storage", "variable", "flexible_unit", "virtual", "cached", "derived"):
                                 if value:
                                     annotations[key] = value
                             elif value is not None:

@@ -523,12 +523,11 @@ q = Result.intensity
 q.use_full_storage = {value!r}
 q.variable = {value!r}
 q.flexible_unit = {value!r}
-q.derived = False
-q.virtual = False
-q.cached = False
+q.derived = {value!r}
+q.virtual = {value!r}
+q.cached = {value!r}
 """)
     document = _nomad(fake_environment, source_root, '--module', MEASUREMENT)
     facts = _attribute(document, 'fakeschema.measurement.Result', 'intensity')['annotations']
-    assert not {'use_full_storage', 'variable', 'flexible_unit'} & facts.keys()
-    assert facts['derived'] is False and 'derived_callable' not in facts
-    assert facts['virtual'] is False and facts['cached'] is False
+    assert not {'use_full_storage', 'variable', 'flexible_unit', 'derived', 'virtual', 'cached'} & facts.keys()
+    assert 'derived_callable' not in facts
