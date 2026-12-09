@@ -507,9 +507,28 @@ Measurement.sample.type.target_section_def = Result.m_def
     for key in ('virtual', 'cached', 'flexible_unit', 'variable', 'use_full_storage'):
         assert facts[key] is True
     assert facts['dimensionality'] == '[time] ** -1'
-    assert facts['coordinate_frame'] == 'source-frame'
-    assert facts['per_atom'] is False and facts['unit_normalized'] is False
+    assert not {'semantic_type', 'coordinate_frame', 'per_atom', 'spin_channel', 'unit_normalized'} & facts.keys()
     ref = _attribute(document, 'fakeschema.measurement.Measurement', 'sample')['annotations']
     assert ref['reference_kind'] == 'quantity'
     assert ref['reference_target_section'] == 'fakeschema.measurement.Result'
     assert ref['reference_target_quantity'] == 'intensity'
+
+
+@pytest.mark.parametrize('value', [False, 0, None])
+def test_unset_quantity_flags_are_omitted(fake_environment, source_root, value):
+    path = source_root / 'fakeschema/measurement.py'
+    with path.open('a') as stream:
+        stream.write(f"""
+q = Result.intensity
+q.use_full_storage = {value!r}
+q.variable = {value!r}
+q.flexible_unit = {value!r}
+q.derived = False
+q.virtual = False
+q.cached = False
+""")
+    document = _nomad(fake_environment, source_root, '--module', MEASUREMENT)
+    facts = _attribute(document, 'fakeschema.measurement.Result', 'intensity')['annotations']
+    assert not {'use_full_storage', 'variable', 'flexible_unit'} & facts.keys()
+    assert facts['derived'] is False and 'derived_callable' not in facts
+    assert facts['virtual'] is False and facts['cached'] is False

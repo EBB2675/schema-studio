@@ -451,8 +451,7 @@ def extract(
                         attribute.update(range={"kind": "class", "name": target},
                                          repeats=item.repeats)
                     else:
-                        for key in ("derived", "virtual", "cached", "flexible_unit", "dimensionality", "variable", "use_full_storage",
-                                    "semantic_type", "coordinate_frame", "per_atom", "spin_channel", "unit_normalized"):
+                        for key in ("derived", "virtual", "cached", "flexible_unit", "dimensionality", "variable", "use_full_storage"):
                             value = getattr(item, key, None)
                             if value is None:
                                 value = (getattr(item, "m_annotations", None) or {}).get(key)
@@ -461,6 +460,9 @@ def extract(
                                 if (callable(value) and getattr(value, "__module__", None)
                                         and getattr(value, "__qualname__", None) and "<" not in value.__qualname__):
                                     annotations["derived_callable"] = identifier(value)
+                            elif key in ("use_full_storage", "variable", "flexible_unit"):
+                                if value:
+                                    annotations[key] = value
                             elif value is not None:
                                 annotations[key] = value
                         dtype = item.type

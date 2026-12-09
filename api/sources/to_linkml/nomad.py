@@ -46,6 +46,7 @@ from .common import (
 
 NOMAD_PREFIXES = {"nomad-simulations": "nomadsim", "nomad-measurements": "nomadmeas"}
 DISPLAY_ANNOTATIONS = ("display_dtype", "display_card", "display_shape")
+_ANY_LIMITATION = "linkml:Any retains unknown representation; validation of scalar and list values depends on the consuming LinkML tool"
 
 # Settings of a bounded number type that LinkML's minimum/maximum express exactly.
 _PLAIN_BOUND = {"type_bound_clamp": False, "type_bound_on_violation": "raise", "type_bound_slack": 0.0}
@@ -66,7 +67,7 @@ def _datatype(slot: dict[str, Any], raw: str, path: str, report: Report) -> None
         module, _, name = raw.rpartition(".")
         data = {"type_kind": "python" if module == "builtins" else module, "type_data": name}
     if not isinstance(data, dict) or not isinstance(data.get("type_kind"), str) or not isinstance(data.get("type_data"), str):
-        report.partial(path, f"unmapped source type: {raw}")
+        report.partial(path, f"unmapped source type: {raw}; {_ANY_LIMITATION}")
         return
     extra = set(data) - {"type_kind", "type_data"}
     if "type_dtype" in data and "type_bound" in data:
@@ -77,7 +78,7 @@ def _datatype(slot: dict[str, Any], raw: str, path: str, report: Report) -> None
         kind, dtype = data["type_kind"], data["type_data"]
     target = TYPE_RANGES.get((kind, dtype))
     if target is None:
-        report.partial(path, f"unmapped source type: {data['type_kind']} {data['type_data']}")
+        report.partial(path, f"unmapped source type: {data['type_kind']} {data['type_data']}; {_ANY_LIMITATION}")
         return
     fields, limitations = datatype_fields(kind, dtype)
     slot.update(fields)
@@ -257,10 +258,6 @@ def convert_nomad(document: dict[str, Any], *, prefix: str | None = None) -> Con
         cls["annotations"] = annotations
         schema["classes"][name] = cls
 
-    for class_name, cls in schema["classes"].items():
-        for name, slot in cls.get("attributes", {}).items():
-            if slot.get("range") == "Any":
-                report.partial(f"{class_name}.{name}", "linkml:Any retains unknown representation; validation of scalar and list values depends on the consuming LinkML tool")
     if any(slot.get("range") == "Any" for cls in schema["classes"].values() for slot in cls.get("attributes", {}).values()):
         schema["classes"]["Any"] = {"name": "Any", "class_uri": "linkml:Any"}
     report.rows.extend(check_inheritance(

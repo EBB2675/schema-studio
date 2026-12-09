@@ -27,6 +27,7 @@ TYPE_RANGES: dict[tuple[str, str], str | None] = {
     ("numpy", "str_"): "string",
     ("numpy", "complex128"): None,
     ("custom", "nomad.metainfo.data_type.Datetime"): "datetime",
+    ("custom", "nomad.datamodel.hdf5.HDF5Reference"): "string",
     ("custom", "nomad.metainfo.data_type.URL"): "uri",
     ("custom", "nomad.metainfo.data_type.Capitalized"): "string",
     ("custom", "nomad.metainfo.data_type.JSON"): None,

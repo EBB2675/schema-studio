@@ -337,7 +337,7 @@ def _nomad_type_fields(schema: Mapping[str, Any], kind: str, payload: Mapping[st
             "range": target,
             "multivalued": multivalued,
             "inlined": True,
-            "inlined_as_list": multivalued,
+            **({"inlined_as_list": True} if multivalued else {}),
             "annotations": {
                 "source_range": _json_text({"kind": "class", "name": target}),
                 "display_card": "0..*" if multivalued else "0..1",
@@ -800,7 +800,10 @@ def _set_range(schema: dict[str, Any], target: str, payload: Mapping[str, Any], 
             # The card follows multivalued unless the payload leaves it out.
             if "multivalued" not in payload:
                 fields["multivalued"] = bool(slot.get("multivalued"))
-                fields["inlined_as_list"] = fields["multivalued"]
+                if fields["multivalued"]:
+                    fields["inlined_as_list"] = True
+                else:
+                    fields.pop("inlined_as_list", None)
                 fields["annotations"]["display_card"] = annotation(slot, "display_card")
     _apply_type_fields(slot, fields)
 

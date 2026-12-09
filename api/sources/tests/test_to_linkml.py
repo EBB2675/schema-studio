@@ -171,7 +171,7 @@ def test_datatypes_and_bounds():
     assert attributes["lattice"]["range"] == "double"
     reasons = partial_reasons(result.report)
     assert set(reasons) == {f"{M}.C.{name}" for name in ("amplitude", "positive", "occupation", "lattice")}
-    assert any(row["reason"] == "unmapped source type: numpy complex128" for row in result.report)
+    assert any(row["reason"].startswith("unmapped source type: numpy complex128; linkml:Any retains unknown representation") for row in result.report)
     assert "type_bound_clamp=True" in reasons[f"{M}.C.occupation"]
 
 
@@ -302,7 +302,7 @@ def test_download_uses_valid_names_and_a_range_on_every_attribute():
     text = snapshot_yaml({"linkml": conversion.schema, "profile": "nomad-simulations", "source": doc["source"],
                           "tools": {}, "report": conversion.report})
     assert conversion.schema == internal  # the app's schema keeps its dotted names
-    assert any(row["reason"] == "unmapped source type: numpy complex128" for row in conversion.report)
+    assert any(row["reason"].startswith("unmapped source type: numpy complex128; linkml:Any retains unknown representation") for row in conversion.report)
 
     exported = yaml.safe_load(text)
     classes, enums = exported["classes"], exported["enums"]
@@ -363,8 +363,7 @@ def test_large_integer_bounds_are_exact():
 def test_runtime_semantics_and_reference_edits_survive_export():
     from api.sources.edits import apply_edit, EditError
     facts = dict(derived=True, derived_callable='pkg.calculate', virtual=True, flexible_unit=True,
-                 dimensionality='[length]', cached=True, variable=True, use_full_storage=True,
-                 coordinate_frame='cartesian', per_atom=True)
+                 dimensionality='[length]', cached=True, variable=True, use_full_storage=True)
     ref = dict(name='ref', kind='quantity', range=dict(kind='class', name=f'{M}.Target'),
                annotations=dict(reference_kind='quantity', reference_target_section=f'{M}.Target', reference_target_quantity='value'))
     result = convert_nomad(document([cls('Target', [quantity('value')]), cls('C', [ref, quantity('computed', unit='meter', annotations=facts)])]))
@@ -415,7 +414,7 @@ def test_linkml_instance_reference_containment_and_any():
 
 @pytest.mark.parametrize('dtype', ['builtins.complex', 'builtins.bytes', 'numpy.float128', 'numpy.complex64',
     'numpy.datetime64', 'nomad.metainfo.data_type.JSON', 'nomad.metainfo.data_type.Any',
-    'nomad.metainfo.data_type.Bytes', 'custom.MyDatatype'])
+    'nomad.metainfo.data_type.Bytes', 'custom.MyDatatype', '[]'])
 def test_unsupported_datatypes_have_explicit_ranges_and_exported_diagnostics(dtype):
     result = convert_nomad(document([cls('C', [quantity('value', dtype)])]))
     slot = result.schema['classes'][f'{M}.C']['attributes']['value']
@@ -423,7 +422,9 @@ def test_unsupported_datatypes_have_explicit_ranges_and_exported_diagnostics(dty
     assert slot['annotations']['source_type'] == dtype
     assert result.schema['classes']['Any']['class_uri'] == 'linkml:Any'
     assert all(row['path'] == f'{M}.C.value' for row in result.report)
-    assert any('unmapped source type' in row['reason'] for row in result.report)
+    assert len(result.report) == 1
+    assert 'unmapped source type' in result.report[0]['reason']
+    assert 'linkml:Any retains unknown representation' in result.report[0]['reason']
     assert json.loads(result.schema['annotations']['source_conversion_report']) == result.report
 
 
@@ -567,3 +568,45 @@ def test_editor_rejects_numpy_types_not_supported_by_nomad(dtype):
     from api.sources.edits import _nomad_type_fields, EditError
     with pytest.raises(EditError, match='unsupported dtype'):
         _nomad_type_fields({}, 'quantity', {'dtype': dtype})
+
+
+
+def test_hdf5_reference_is_a_path_string_but_dataset_remains_any():
+    types = {name: json.dumps(dict(type_kind='custom', type_data=f'nomad.datamodel.hdf5.{name}'))
+             for name in ('HDF5Reference', 'HDF5Dataset')}
+    result = convert_nomad(document([cls('C', [quantity(name, raw) for name, raw in types.items()])]))
+    attrs = result.schema['classes'][f'{M}.C']['attributes']
+    assert attrs['HDF5Reference']['range'] == 'string'
+    assert attrs['HDF5Reference']['annotations']['source_type'] == types['HDF5Reference']
+    assert attrs['HDF5Dataset']['range'] == 'Any'
+    assert result.schema['classes']['Any']['class_uri'] == 'linkml:Any'
+    assert len(result.report) == 1
+    assert result.report[0]['path'] == f'{M}.C.HDF5Dataset'
+    assert 'unmapped source type: custom nomad.datamodel.hdf5.HDF5Dataset; linkml:Any' in result.report[0]['reason']
+
+
+@pytest.mark.parametrize('repeats', [False, True])
+def test_editor_subsection_structure_matches_conversion(repeats):
+    from api.sources.edits import apply_edit
+    schema = convert_nomad(document([cls('Item', []), cls('C', [subsection('original', f'{M}.Item', repeats)])])).schema
+    owner = f'{M}.C'
+    def edit(op, **payload):
+        apply_edit(schema, dict(op=op, target=owner, payload=payload), rules='nomad')
+    edit('add_attribute', name='edited', kind='subsection', range=f'{M}.Item', multivalued=repeats)
+    attrs = schema['classes'][owner]['attributes']
+    def structure(slot):
+        return {key: slot[key] for key in ('range', 'multivalued', 'inlined', 'inlined_as_list') if key in slot}
+    assert structure(attrs['edited']) == structure(attrs['original'])
+    edit('set_range', attribute='edited', range=f'{M}.Item')
+    assert structure(attrs['edited']) == structure(attrs['original'])
+    edit('set_range', attribute='edited', range=f'{M}.Item', multivalued=True)
+    assert attrs['edited']['inlined_as_list'] is True
+    edit('set_range', attribute='edited', range=f'{M}.Item', multivalued=False)
+    assert 'inlined_as_list' not in attrs['edited']
+    edit('set_range', attribute='edited', range=f'{M}.Item')
+    assert 'inlined_as_list' not in attrs['edited']
+    edit('add_attribute', name='value', kind='quantity', dtype='str')
+    assert 'inlined_as_list' not in attrs['value']
+    attrs['value']['inlined_as_list'] = True  # clear a stale structural flag on editing
+    edit('set_range', attribute='value', dtype='str')
+    assert 'inlined_as_list' not in attrs['value']
