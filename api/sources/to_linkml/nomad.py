@@ -14,17 +14,22 @@ the id prefix passed in; the display values from the extractor
 annotations; bounded NOMAD number types get their underlying type and, for
 closed bounds, `minimum_value` / `maximum_value`; an inheritance mismatch or an
 incomplete extraction is reported as `partial` instead of refusing the schema;
-no reference to schematerial's core schema, no facets and no cache.
+no reference to schematerial's core schema, no facets and no cache. Full-storage
+quantities describe conceptual values, not NOMAD archive storage wrappers. The
+source conversion report is provenance, not validation of subsequent edits.
 """
 from __future__ import annotations
 
 import json
+import math
 import re
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR
 from graphlib import CycleError, TopologicalSorter
 from typing import Any
 
 from extractor.contract import validate_document
 
+from ..nomad_types import TYPE_RANGES, datatype_fields
 from .common import (
     NAMESPACE_BASE,
     Conversion,
@@ -41,39 +46,20 @@ from .common import (
 
 NOMAD_PREFIXES = {"nomad-simulations": "nomadsim", "nomad-measurements": "nomadmeas"}
 DISPLAY_ANNOTATIONS = ("display_dtype", "display_card", "display_shape")
+_ANY_LIMITATION = "linkml:Any retains unknown representation; validation of scalar and list values depends on the consuming LinkML tool"
 
-# (type_kind, type_data) -> LinkML type. None: kept as a source fact only.
-TYPE_RANGES: dict[tuple[str, str], str | None] = {
-    ("python", "str"): "string",
-    ("python", "bool"): "boolean",
-    ("python", "int"): "integer",
-    ("python", "float"): "float",
-    ("python", "complex"): None,
-    ("numpy", "int32"): "integer",
-    ("numpy", "int64"): "integer",
-    ("numpy", "float32"): "float",
-    ("numpy", "float64"): "double",
-    ("numpy", "str_"): "string",
-    ("numpy", "complex128"): None,
-    ("custom", "nomad.metainfo.data_type.Datetime"): "datetime",
-    ("custom", "nomad.metainfo.data_type.URL"): "uri",
-    ("custom", "nomad.metainfo.data_type.Capitalized"): "string",
-    ("custom", "nomad.metainfo.data_type.JSON"): None,
-    ("custom", "nomad.metainfo.data_type.Any"): None,
-    ("custom", "nomad.metainfo.data_type.Bytes"): None,
-}
 # Settings of a bounded number type that LinkML's minimum/maximum express exactly.
 _PLAIN_BOUND = {"type_bound_clamp": False, "type_bound_on_violation": "raise", "type_bound_slack": 0.0}
 _BOUND = re.compile(r"^([\[(])\s*([^,\s]*)\s*,\s*([^,\s\])]*)\s*([\])])$")
 
 
 def _number(text: str) -> int | float:
-    value = float(text)
-    return int(value) if value.is_integer() and re.fullmatch(r"[+-]?\d+", text) else value
+    return int(text) if re.fullmatch(r"[+-]?\d+", text) else float(text)
 
 
 def _datatype(slot: dict[str, Any], raw: str, path: str, report: Report) -> None:
     """Set the LinkML range (and bounds) for a NOMAD datatype, or report what is lost."""
+    slot["range"] = "Any"
     try:
         data = json.loads(raw)
     except ValueError:
@@ -81,26 +67,35 @@ def _datatype(slot: dict[str, Any], raw: str, path: str, report: Report) -> None
         module, _, name = raw.rpartition(".")
         data = {"type_kind": "python" if module == "builtins" else module, "type_data": name}
     if not isinstance(data, dict) or not isinstance(data.get("type_kind"), str) or not isinstance(data.get("type_data"), str):
-        report.partial(path, f"unmapped source type: {raw}")
+        report.partial(path, f"unmapped source type: {raw}; {_ANY_LIMITATION}")
         return
     extra = set(data) - {"type_kind", "type_data"}
     if "type_dtype" in data and "type_bound" in data:
         dtype = str(data["type_dtype"])
-        target = TYPE_RANGES.get(("python", dtype)) or TYPE_RANGES.get(("numpy", dtype))
+        kind = "python" if ("python", dtype) in TYPE_RANGES else "numpy"
         extra -= {"type_dtype", "type_bound", *_PLAIN_BOUND}
-        _bounds(slot, data, path, report)
     else:
-        target = TYPE_RANGES.get((data["type_kind"], data["type_data"]))
+        kind, dtype = data["type_kind"], data["type_data"]
+    target = TYPE_RANGES.get((kind, dtype))
     if target is None:
-        report.partial(path, f"unmapped source type: {data['type_kind']} {data['type_data']}")
+        report.partial(path, f"unmapped source type: {data['type_kind']} {data['type_data']}; {_ANY_LIMITATION}")
         return
-    slot["range"] = target
+    fields, limitations = datatype_fields(kind, dtype)
+    slot.update(fields)
+    for reason in limitations:
+        report.partial(path, reason)
+    if "type_dtype" in data and "type_bound" in data:
+        _bounds(slot, data, path, report)
+    if slot.get("minimum_value", -math.inf) > slot.get("maximum_value", math.inf):
+        report.partial(path, "explicit bounds and datatype limits have an empty intersection")
+    if data["type_data"] == "nomad.metainfo.data_type.Capitalized":
+        report.partial(path, "capitalization normalization retained in source_type only")
     if extra:
         report.partial(path, f"source type settings kept in source_type only: {', '.join(sorted(extra))}")
 
 
 def _bounds(slot: dict[str, Any], data: dict[str, Any], path: str, report: Report) -> None:
-    """Closed bounds that NOMAD enforces strictly become minimum_value / maximum_value."""
+    """Intersect strict bounds with datatype limits; integer endpoints stay exact."""
     match = _BOUND.match(str(data["type_bound"]))
     if not match:
         report.partial(path, f"bound kept in source_type only: {data['type_bound']}")
@@ -115,10 +110,29 @@ def _bounds(slot: dict[str, Any], data: dict[str, Any], path: str, report: Repor
     for text, inclusive, key in ((low, opening == "[", "minimum_value"), (high, closing == "]", "maximum_value")):
         if not text:
             continue
-        if inclusive:
-            slot[key] = _number(text)
-        else:
-            exclusive.append(text)
+        try:
+            if slot["range"] == "integer":
+                value = Decimal(text)
+                if not value.is_finite():
+                    raise ValueError("non-finite bound")
+                if key == "minimum_value":
+                    rounding = ROUND_CEILING if inclusive else ROUND_FLOOR
+                    value = int(value.to_integral_value(rounding=rounding)) + (0 if inclusive else 1)
+                else:
+                    rounding = ROUND_FLOOR if inclusive else ROUND_CEILING
+                    value = int(value.to_integral_value(rounding=rounding)) - (0 if inclusive else 1)
+            elif inclusive:
+                value = _number(text)
+                if not math.isfinite(value):
+                    raise ValueError("non-finite bound")
+            else:
+                exclusive.append(text)
+                continue
+        except (ValueError, InvalidOperation, OverflowError):
+            report.partial(path, f"uninterpretable bound retained in source_type only: {text}")
+            continue
+        combine = max if key == "minimum_value" else min
+        slot[key] = combine(slot[key], value) if key in slot else value
     if exclusive:
         report.partial(path, f"exclusive bound kept in source_type only: {', '.join(exclusive)}")
 
@@ -136,22 +150,44 @@ def _attribute(prefix: str, owner: str, raw: dict[str, Any], report: Report) -> 
         "source_kind": raw["kind"],
         "source_range": json_text(range_),
     }
-    if range_["kind"] == "datatype":
+    source_annotations = dict(raw.get("annotations") or {})
+    reference = source_annotations.get("reference_kind") or (raw["kind"] == "quantity" and range_["kind"] == "class")
+    if reference:
+        # NOMAD serializes archive paths, not identifiers of the target class.
+        slot["range"] = "string"
+        annotations["reference_kind"] = str(source_annotations.pop("reference_kind", "section"))
+        target = source_annotations.pop("reference_target_section", None)
+        if target is not None or range_["kind"] == "class":
+            annotations["reference_target_section"] = str(target or range_["name"])
+        if "reference_target_quantity" in source_annotations:
+            annotations["reference_target_quantity"] = str(source_annotations.pop("reference_target_quantity"))
+        report.partial(path, "serialized reference retained as string; native LinkML reference validation does not reproduce NOMAD archive path and cross-entry resolution")
+    elif range_["kind"] == "datatype":
         annotations["source_type"] = range_["name"]
         _datatype(slot, range_["name"], path, report)
     else:
         slot["range"] = range_["name"]
     if raw["kind"] == "subsection":
+        slot["inlined"] = True
         slot["multivalued"] = bool(raw.get("repeats"))
+        if slot["multivalued"]:
+            slot["inlined_as_list"] = True
     if "unit" in raw:
         annotations["source_unit"] = raw["unit"]
-        unit(slot, raw["unit"], path, report)
+        if not source_annotations.get("flexible_unit"):
+            unit(slot, raw["unit"], path, report)
     if "shape" in raw:
         annotations["source_shape"] = json_text(raw["shape"])
+        if len(raw["shape"]) > 1:
+            report.partial(path, "multidimensional array preserved; nested-list validation depends on the consuming LinkML tool")
         expression = array(raw["shape"], path, report)
         if expression is not None:
             slot["array"] = expression
-    source_annotations = dict(raw.get("annotations") or {})
+    for key in ("derived", "virtual", "cached", "flexible_unit", "dimensionality", "variable"):
+        if source_annotations.get(key):
+            report.partial(path, f"NOMAD {key} runtime or storage semantics retained in source_annotations only")
+    if source_annotations.get("use_full_storage"):
+        report.partial(path, "full-storage quantity represented conceptually; NOMAD archive serialization (value, unit and attributes) is not reproduced")
     # The extractor states the NOMAD type of enum quantities this way.
     if "source_type" in source_annotations and "source_type" not in annotations:
         annotations["source_type"] = str(source_annotations.pop("source_type"))
@@ -222,7 +258,11 @@ def convert_nomad(document: dict[str, Any], *, prefix: str | None = None) -> Con
         cls["annotations"] = annotations
         schema["classes"][name] = cls
 
+    if any(slot.get("range") == "Any" for cls in schema["classes"].values() for slot in cls.get("attributes", {}).values()):
+        schema["classes"]["Any"] = {"name": "Any", "class_uri": "linkml:Any"}
     report.rows.extend(check_inheritance(
         schema, {name: row["effective_attributes"] for name, row in records.items()}
     ))
+    schema_annotations["source_conversion_report"] = json_text(report.rows)
+    schema_annotations["schema_validation_status"] = "not_validated; source conversion includes inheritance checks only"
     return Conversion(schema=schema, report=report.rows)

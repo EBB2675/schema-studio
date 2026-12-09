@@ -158,6 +158,8 @@ def header_lines(
     ]
     if report is not None:
         lines.append(report_summary(report))
+        if edited:
+            lines.append("The conversion report describes the original source; edited schema validation has not been performed.")
     return lines
 
 

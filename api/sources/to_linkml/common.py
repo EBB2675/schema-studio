@@ -183,7 +183,7 @@ def array(shape: Sequence[int | str], path: str, report: Report) -> dict[str, An
 
 # -------- inheritance check --------
 
-_SIGNATURE_FIELDS = ("description", "range", "multivalued", "required", "minimum_value", "maximum_value")
+_SIGNATURE_FIELDS = ("description", "range", "multivalued", "required", "inlined", "inlined_as_list", "minimum_value", "maximum_value")
 
 
 def _plain(value: Any) -> Any:

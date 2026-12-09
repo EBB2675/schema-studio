@@ -7,6 +7,7 @@
  */
 import browserSource from "../../../api/sources/browser.py?raw";
 import coreSource from "../../../api/sources/core.py?raw";
+import nomadTypesSource from "../../../api/sources/nomad_types.py?raw";
 import editsSource from "../../../api/sources/edits.py?raw";
 import graphSource from "../../../api/sources/graph.py?raw";
 import yamlSource from "../../../api/sources/linkml_yaml.py?raw";
@@ -28,6 +29,7 @@ const SOURCES: Record<string, string> = {
   "browser.py": browserSource,
   "core.py": coreSource,
   "edits.py": editsSource,
+  "nomad_types.py": nomadTypesSource,
   "graph.py": graphSource,
   "linkml_yaml.py": yamlSource,
 };
