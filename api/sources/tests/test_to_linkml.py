@@ -459,6 +459,7 @@ def test_multidimensional_schema_preserves_structure():
     ('uint32', 0, 2**32-1), ('int64', -(2**63), 2**63-1), ('uint64', 0, 2**64-1),
 ])
 def test_integer_width_limits(dtype, low, high):
+    """Honor extracted types; constructor-input normalization is tested against NOMAD separately."""
     result = convert_nomad(document([cls('C', [quantity('value', f'numpy.{dtype}')])]))
     slot = result.schema['classes'][f'{M}.C']['attributes']['value']
     assert (slot['minimum_value'], slot['maximum_value']) == (low, high)
@@ -534,14 +535,35 @@ def test_type_edits_replace_limits_and_keep_legacy_report_provenance():
     def change(dtype):
         apply_edit(schema, dict(op='set_range', target=f'{M}.C', payload=dict(attribute='value', dtype=dtype)), rules='nomad')
     change('uint8')
-    assert (slot['minimum_value'], slot['maximum_value']) == (0, 255)
+    assert (slot['minimum_value'], slot['maximum_value']) == (-128, 127)
+    assert slot['annotations']['nomad_requested_dtype'] == 'uint8'
     change('uintp')
-    assert slot['minimum_value'] == 0 and 'maximum_value' not in slot
-    assert 'datatype_conversion_limitations' in slot['annotations']
+    assert (slot['minimum_value'], slot['maximum_value']) == (-(2**63), 2**63-1)
+    assert slot['annotations']['nomad_requested_dtype'] == 'uintp'
     change('float')
     assert slot['range'] == 'double'
     assert 'minimum_value' not in slot and 'maximum_value' not in slot
     assert 'datatype_conversion_limitations' not in slot['annotations']
+    assert 'nomad_requested_dtype' not in slot['annotations']
     assert annotations['source_conversion_report'] == original
     assert 'conversion_report' not in annotations
     assert annotations['schema_validation_status'] == 'not_validated_after_edits'
+
+
+@pytest.mark.parametrize('raw', ['numpy.float16', '{"type_kind": "numpy", "type_data": "float16"}'])
+def test_float16_preserves_type_and_reports_half_precision(raw):
+    result = convert_nomad(document([cls('C', [quantity('value', raw)])]))
+    slot = result.schema['classes'][f'{M}.C']['attributes']['value']
+    assert slot['range'] == 'float'
+    assert slot['annotations']['source_type'] == raw
+    assert len(result.report) == 1
+    assert 'LinkML does not enforce half-precision' in result.report[0]['reason']
+    exported = yaml.safe_load(dump_yaml(result.schema, profile='nomad-simulations', source={}, tools={}))
+    assert json.loads(exported['annotations']['source_conversion_report']) == result.report
+
+
+@pytest.mark.parametrize('dtype', ['longlong', 'ulonglong'])
+def test_editor_rejects_numpy_types_not_supported_by_nomad(dtype):
+    from api.sources.edits import _nomad_type_fields, EditError
+    with pytest.raises(EditError, match='unsupported dtype'):
+        _nomad_type_fields({}, 'quantity', {'dtype': dtype})

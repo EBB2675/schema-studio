@@ -324,6 +324,7 @@ def _nomad_type_fields(schema: Mapping[str, Any], kind: str, payload: Mapping[st
                 "source_range": _json_text({"kind": "datatype", "name": spec["source_type"]}),
                 "source_type": spec["source_type"],
                 "display_dtype": spec["display"],
+                **({"nomad_requested_dtype": dtype} if source_type["type_kind"] == "numpy" and dtype != source_type["type_data"] else {}),
                 **({"datatype_conversion_limitations": _json_text(limitations)} if limitations else {}),
             },
         }
@@ -395,7 +396,7 @@ def _apply_type_fields(slot: dict[str, Any], fields: Mapping[str, Any]) -> None:
         slot.pop(key, None)
         if key in fields:
             slot[key] = fields[key]
-    for tag in ("source_range", "source_type", "display_dtype", "reference_kind", "reference_target_section", "reference_target_quantity", "datatype_conversion_limitations"):
+    for tag in ("source_range", "source_type", "display_dtype", "reference_kind", "reference_target_section", "reference_target_quantity", "datatype_conversion_limitations", "nomad_requested_dtype"):
         _set_annotation(slot, tag, fields["annotations"].get(tag))
     if "display_card" in fields["annotations"]:
         _set_annotation(slot, "display_card", fields["annotations"]["display_card"])

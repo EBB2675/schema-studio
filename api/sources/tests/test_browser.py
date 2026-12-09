@@ -140,6 +140,7 @@ def test_python_core_in_pyodide(site, tmp_path):
     for stored in ([], [
         dict(op="add_attribute", target=owner["id"], payload=dict(name="large_unsigned", kind="quantity", dtype="uint64")),
         dict(op="add_attribute", target=owner["id"], payload=dict(name="large_signed", kind="quantity", dtype="int64")),
+        dict(op="add_attribute", target=owner["id"], payload=dict(name="half_precision", kind="quantity", dtype="float16")),
     ]):
         request = _request(site, profile["key"], "linkml_yaml", module["package"], stored=stored)
         request.update(snapshot=precision_path, snapshots=[precision_path])
@@ -149,9 +150,13 @@ def test_python_core_in_pyodide(site, tmp_path):
         assert attrs["large_imported"]["minimum_value"] == 9007199254740993
         assert attrs["large_imported"]["maximum_value"] == 18446744073709551614
         if stored:
-            assert attrs["large_unsigned"]["maximum_value"] == 2**64 - 1
+            assert attrs["large_unsigned"]["maximum_value"] == 2**63 - 1
+            assert attrs["large_unsigned"]["minimum_value"] == -(2**63)
+            assert attrs["large_unsigned"]["annotations"]["nomad_requested_dtype"] == "uint64"
             assert attrs["large_signed"]["minimum_value"] == -(2**63)
             assert attrs["large_signed"]["maximum_value"] == 2**63 - 1
+            assert attrs["half_precision"]["range"] == "float"
+            assert "half-precision" in attrs["half_precision"]["annotations"]["datatype_conversion_limitations"]
             assert exported["annotations"]["schema_validation_status"] == "not_validated_after_edits"
             assert exported["annotations"]["source_conversion_report"] == conversion.schema["annotations"]["source_conversion_report"]
     (tmp_path / "expected.json").write_text(json.dumps({"requests": requests, "answers": [_ask(site, request) for request in requests]}))

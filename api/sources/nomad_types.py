@@ -2,7 +2,10 @@
 
 Only explicit NumPy bit widths establish exact integer limits. Platform-dependent
 aliases retain signedness, but never borrow the converter host's integer width.
-Python int has no intrinsic fixed width.
+Python int has no intrinsic fixed width. Conversion uses extracted types unchanged.
+Editor inputs mirror normalization verified in both supported NOMAD environments:
+unsigned NumPy inputs become signed definitions; aliases resolve in the source
+profiles, never using the browser's NumPy/platform. Integration tests detect drift.
 """
 from __future__ import annotations
 
@@ -18,6 +21,7 @@ TYPE_RANGES: dict[tuple[str, str], str | None] = {
     ("python", "complex"): None,
     ("numpy", "int32"): "integer",
     ("numpy", "int64"): "integer",
+    ("numpy", "float16"): "float",
     ("numpy", "float32"): "float",
     ("numpy", "float64"): "double",
     ("numpy", "str_"): "string",
@@ -32,11 +36,14 @@ TYPE_RANGES: dict[tuple[str, str], str | None] = {
 TYPE_RANGES.update({("numpy", name): "integer" for name in
                     ("int8", "int16", "uint8", "uint16", "uint32", "uint64", "int_", "uint", "intp", "uintp", "byte", "short", "intc", "longlong", "ubyte", "ushort", "uintc", "ulonglong")})
 TYPE_RANGES[("numpy", "bool_")] = "boolean"
+TYPE_RANGES[("numpy", "bool")] = "boolean"
 
 def datatype_fields(kind: str, name: str) -> tuple[dict, list[str]]:
     """Native range/limits and constraints that cannot be established portably."""
     fields = {"range": TYPE_RANGES.get((kind, name)) or "Any"}
     limitations = []
+    if (kind, name) == ("numpy", "float16"):
+        limitations.append("float16 mapped to float; LinkML does not enforce half-precision numerical representation")
     if kind == "numpy" and fields["range"] == "integer":
         match = re.fullmatch(r"(u?)int(8|16|32|64)", name)
         if match:
@@ -68,15 +75,26 @@ NOMAD_DTYPES: dict[str, dict[str, object]] = {
         ("float", "python", "float", "m_float64(float)"),
         ("int32", "numpy", "int32", "m_int32(int32)"),
         ("int64", "numpy", "int64", "m_int64(int64)"),
+        ("float16", "numpy", "float16", "m_float16(float16)"),
         ("float32", "numpy", "float32", "m_float32(float32)"),
         ("float64", "numpy", "float64", "m_float64(float64)"),
     )
 }
 
-for _name in ("int8", "int16", "uint8", "uint16", "uint32", "uint64", "int_", "uint", "intp", "uintp", "byte", "short", "intc", "longlong", "ubyte", "ushort", "uintc", "ulonglong", "bool_", "str_"):
+# These are editor selections, not rewrites of extracted source datatypes.
+# Both installed profiles resolve the platform aliases below to these types.
+# longlong/ulonglong are distinct NumPy classes rejected by these NOMAD versions.
+EDITOR_NUMPY_NORMALIZATION = {
+    "int8": "int8", "int16": "int16",
+    "uint8": "int8", "uint16": "int16", "uint32": "int32", "uint64": "int64",
+    "byte": "int8", "short": "int16", "intc": "int32", "int_": "int64", "intp": "int64",
+    "ubyte": "int8", "ushort": "int16", "uintc": "int32", "uint": "int64", "uintp": "int64",
+    "bool_": "bool", "str_": "str_",
+}
+for _name, _normalized in EDITOR_NUMPY_NORMALIZATION.items():
+    _display_type = {"bool_": "bool", "str_": "str"}.get(_normalized, _normalized)
     NOMAD_DTYPES[_name] = {
-        "source_type": _nomad_type("numpy", _name),
-        "range": TYPE_RANGES[("numpy", _name)],
-        "display": _name,
+        "source_type": _nomad_type("numpy", _normalized),
+        "range": TYPE_RANGES[("numpy", _normalized)],
+        "display": f"m_{_display_type}({_normalized})",
     }
-
