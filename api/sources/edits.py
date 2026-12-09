@@ -93,13 +93,20 @@ NOMAD_DTYPES: dict[str, dict[str, str]] = {
         ("str", "python", "str", "string", "m_str(str)"),
         ("datetime", "custom", "nomad.metainfo.data_type.Datetime", "datetime", "Datetime"),
         ("int", "python", "int", "integer", "m_int32(int)"),
-        ("float", "python", "float", "float", "m_float64(float)"),
+        ("float", "python", "float", "double", "m_float64(float)"),
         ("int32", "numpy", "int32", "integer", "m_int32(int32)"),
         ("int64", "numpy", "int64", "integer", "m_int64(int64)"),
         ("float32", "numpy", "float32", "float", "m_float32(float32)"),
         ("float64", "numpy", "float64", "double", "m_float64(float64)"),
     )
 }
+
+for _name in ("int8", "int16", "uint8", "uint16", "uint32", "uint64", "int_", "uint", "intp", "uintp", "byte", "short", "intc", "longlong", "ubyte", "ushort", "uintc", "ulonglong", "bool_", "str_"):
+    NOMAD_DTYPES[_name] = {
+        "source_type": _nomad_type("numpy", _name),
+        "range": {"bool_": "boolean", "str_": "string"}.get(_name, "integer"),
+        "display": _name,
+    }
 
 # openBIS data types and their LinkML ranges, as the bam-masterdata converter maps them.
 BAM_DATA_TYPES: dict[str, str | None] = {
@@ -298,7 +305,7 @@ def _references(schema: Mapping[str, Any], target: str) -> list[Reference]:
         if cls.get("is_a") == target or target in (cls.get("mixins") or []):
             found.append(Reference(name, "base"))
         for attribute, slot in (cls.get("attributes") or {}).items():
-            if slot.get("range") == target:
+            if slot.get("range") == target or annotation(slot, "reference_target_section") == target:
                 found.append(Reference(name, "range", attribute))
     for name, enum in (schema.get("enums") or {}).items():
         if target in (enum.get("inherits") or []):
@@ -352,6 +359,8 @@ def _nomad_type_fields(schema: Mapping[str, Any], kind: str, payload: Mapping[st
         return {
             "range": target,
             "multivalued": multivalued,
+            "inlined": True,
+            "inlined_as_list": multivalued,
             "annotations": {
                 "source_range": _json_text({"kind": "class", "name": target}),
                 "display_card": "0..*" if multivalued else "0..1",
@@ -403,11 +412,14 @@ def _bam_type_fields(schema: Mapping[str, Any], payload: Mapping[str, Any]) -> d
 
 def _apply_type_fields(slot: dict[str, Any], fields: Mapping[str, Any]) -> None:
     """Replace a slot's type: range, multivalued and the annotations that describe the type."""
-    for key in ("range", "multivalued"):
+    keys = ["range", "multivalued"]
+    if annotation(slot, "source_kind") in ("quantity", "subsection"):
+        keys.extend(("inlined", "inlined_as_list", "minimum_value", "maximum_value"))
+    for key in keys:
         slot.pop(key, None)
         if key in fields:
             slot[key] = fields[key]
-    for tag in ("source_range", "source_type", "display_dtype"):
+    for tag in ("source_range", "source_type", "display_dtype", "reference_kind", "reference_target_section", "reference_target_quantity"):
         _set_annotation(slot, tag, fields["annotations"].get(tag))
     if "display_card" in fields["annotations"]:
         _set_annotation(slot, "display_card", fields["annotations"]["display_card"])
@@ -643,6 +655,12 @@ def _rename_class(schema: dict[str, Any], target: str, payload: Mapping[str, Any
         for attribute, slot in (other.get("attributes") or {}).items():
             if slot.get("range") == target:
                 slot["range"] = new_name
+            if annotation(slot, "reference_target_section") == target:
+                _set_annotation(slot, "reference_target_section", new_name)
+            source_range = _json_annotation(slot, "source_range")
+            if rules == "nomad" and source_range and source_range.get("kind") == "class" and source_range.get("name") == target:
+                source_range["name"] = new_name
+                _set_annotation(slot, "source_range", _json_text(source_range))
             if annotation(slot, "source_declaring_class") == target:
                 _set_annotation(slot, "source_declaring_class", new_name)
     for slot_name, slot in (renamed.get("attributes") or {}).items():
@@ -742,6 +760,10 @@ def _rename_attribute(schema: dict[str, Any], target: str, payload: Mapping[str,
         renamed["slot_uri"] = _element_id(schema, target, new) or slot["slot_uri"]
     cls["attributes"] = {(new if key == old else key): (renamed if key == old else value)
                          for key, value in cls["attributes"].items()}
+    for other in classes.values():
+        for ref_slot in (other.get("attributes") or {}).values():
+            if annotation(ref_slot, "reference_target_section") == target and annotation(ref_slot, "reference_target_quantity") == old:
+                _set_annotation(ref_slot, "reference_target_quantity", new)
     # Keep the attribute's place in the order the source gave.
     for other in classes.values():
         hint = _json_annotation(other, "source_effective_attributes")
@@ -756,6 +778,10 @@ def _remove_attribute(schema: dict[str, Any], target: str, payload: Mapping[str,
     cls = _class(schema, target)
     name = _required_text(payload, "attribute")
     _declared(schema, target, name)
+    for other in _classes(schema).values():
+        for ref_slot in (other.get("attributes") or {}).values():
+            if annotation(ref_slot, "reference_target_section") == target and annotation(ref_slot, "reference_target_quantity") == name:
+                raise EditError("in_use", f"{name} is still used by a quantity reference")
     del cls["attributes"][name]
     if not cls["attributes"]:
         del cls["attributes"]
@@ -780,6 +806,7 @@ def _set_range(schema: dict[str, Any], target: str, payload: Mapping[str, Any], 
             # The card follows multivalued unless the payload leaves it out.
             if "multivalued" not in payload:
                 fields["multivalued"] = bool(slot.get("multivalued"))
+                fields["inlined_as_list"] = fields["multivalued"]
                 fields["annotations"]["display_card"] = annotation(slot, "display_card")
     _apply_type_fields(slot, fields)
 

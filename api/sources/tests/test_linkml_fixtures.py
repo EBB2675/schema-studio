@@ -14,7 +14,7 @@ from .conftest import PROJECT_ROOT, load_fixture
 
 PROFILES = ["nomad-simulations", "nomad-measurements"]
 # Every gap the stored documents are expected to show; anything else is a surprise to look at.
-KNOWN_PARTIAL = ("symbolic shape dimensions kept as names only", "unmapped source type", "unmapped source unit")
+KNOWN_PARTIAL = ("symbolic shape dimensions kept as names only", "unmapped source type", "unmapped source unit", "serialized reference retained as string", "linkml:Any retains unknown representation", "multidimensional array preserved")
 
 
 def export(profile: str) -> str:
@@ -32,7 +32,7 @@ def test_same_input_gives_same_bytes(profile):
 def test_fixture_loads_in_schemaview_with_inherited_slots(profile):
     document = load_fixture(profile)
     view = SchemaView(export(profile))
-    assert len(view.all_classes()) == len(document["classes"])
+    assert len(set(view.all_classes()) - {"Any"}) == len(document["classes"])
     assert len(view.all_enums()) == len(document["enums"])
     for row in document["classes"]:
         induced = {str(slot.name) for slot in view.class_induced_slots(row["id"])}

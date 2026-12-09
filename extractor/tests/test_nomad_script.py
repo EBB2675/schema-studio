@@ -476,3 +476,40 @@ def test_errors_are_one_json_document(fake_environment, source_root, arguments, 
     assert payload["ok"] is False
     assert payload["error"]["type"] == error_type
     assert message in payload["error"]["message"]
+
+
+def test_quantity_runtime_facts_and_reference_targets(fake_environment, source_root):
+    path = source_root / 'fakeschema/measurement.py'
+    with path.open('a') as stream:
+        stream.write('''
+from nomad.metainfo import Reference
+
+def calculate(section):
+    raise AssertionError('must never execute derivations')
+
+q = Result.intensity
+q.derived = calculate
+q.virtual = True
+q.cached = True
+q.flexible_unit = True
+q.dimensionality = '[time] ** -1'
+q.variable = True
+q.use_full_storage = True
+q.m_annotations = {'semantic_type': 'intensity', 'coordinate_frame': 'source-frame',
+                   'per_atom': False, 'spin_channel': 'up', 'unit_normalized': False}
+Measurement.sample.type.target_quantity_def = Result.intensity
+Measurement.sample.type.target_section_def = Result.m_def
+''')
+    document = _nomad(fake_environment, source_root, '--module', MEASUREMENT)
+    facts = _attribute(document, 'fakeschema.measurement.Result', 'intensity')['annotations']
+    assert facts['derived'] is True
+    assert facts['derived_callable'] == 'fakeschema.measurement.calculate'
+    for key in ('virtual', 'cached', 'flexible_unit', 'variable', 'use_full_storage'):
+        assert facts[key] is True
+    assert facts['dimensionality'] == '[time] ** -1'
+    assert facts['coordinate_frame'] == 'source-frame'
+    assert facts['per_atom'] is False and facts['unit_normalized'] is False
+    ref = _attribute(document, 'fakeschema.measurement.Measurement', 'sample')['annotations']
+    assert ref['reference_kind'] == 'quantity'
+    assert ref['reference_target_section'] == 'fakeschema.measurement.Result'
+    assert ref['reference_target_quantity'] == 'intensity'

@@ -118,7 +118,7 @@ def test_shapes_become_array_expressions():
     assert attributes["positions"]["array"]["dimensions"][0] == {"alias": "n_atoms"}
     assert json.loads(attributes["positions"]["annotations"]["source_shape"]) == ["n_atoms", 3]
     reasons = partial_reasons(result.report)
-    assert set(reasons) == {f"{M}.C.positions"}
+    assert set(reasons) == {f"{M}.C.positions", f"{M}.C.matrix"}
     assert "n_atoms" in reasons[f"{M}.C.positions"]
 
 
@@ -163,15 +163,15 @@ def test_datatypes_and_bounds():
     assert attributes["text"]["range"] == "string"
     assert attributes["value"]["range"] == "double"
     assert attributes["when"]["range"] == "datetime"
-    assert "range" not in attributes["amplitude"]
+    assert attributes["amplitude"]["range"] == "Any"
     assert attributes["amplitude"]["annotations"]["source_type"] == '{"type_data": "complex128", "type_kind": "numpy"}'
-    assert (attributes["fraction"]["range"], attributes["fraction"]["minimum_value"], attributes["fraction"]["maximum_value"]) == ("float", 0, 1)
-    assert attributes["positive"]["range"] == "float" and "minimum_value" not in attributes["positive"]
+    assert (attributes["fraction"]["range"], attributes["fraction"]["minimum_value"], attributes["fraction"]["maximum_value"]) == ("double", 0, 1)
+    assert attributes["positive"]["range"] == "double" and "minimum_value" not in attributes["positive"]
     assert "minimum_value" not in attributes["occupation"] and "maximum_value" not in attributes["occupation"]
     assert attributes["lattice"]["range"] == "double"
     reasons = partial_reasons(result.report)
     assert set(reasons) == {f"{M}.C.{name}" for name in ("amplitude", "positive", "occupation", "lattice")}
-    assert reasons[f"{M}.C.amplitude"] == "unmapped source type: numpy complex128"
+    assert any(row["reason"] == "unmapped source type: numpy complex128" for row in result.report)
     assert "type_bound_clamp=True" in reasons[f"{M}.C.occupation"]
 
 
@@ -302,7 +302,7 @@ def test_download_uses_valid_names_and_a_range_on_every_attribute():
     text = snapshot_yaml({"linkml": conversion.schema, "profile": "nomad-simulations", "source": doc["source"],
                           "tools": {}, "report": conversion.report})
     assert conversion.schema == internal  # the app's schema keeps its dotted names
-    assert partial_reasons(conversion.report)[f"{M}.Mixin.amplitude"] == "unmapped source type: numpy complex128"
+    assert any(row["reason"] == "unmapped source type: numpy complex128" for row in conversion.report)
 
     exported = yaml.safe_load(text)
     classes, enums = exported["classes"], exported["enums"]
@@ -325,7 +325,7 @@ def test_download_uses_valid_names_and_a_range_on_every_attribute():
     assert child["attributes"]["parts"]["range"] == "pkg_mod_Base"
     assert enums["pkg_mod_Child_kind"]["annotations"]["source_id"] == enum_id
     assert classes["pkg_mod_Mixin"]["attributes"]["amplitude"]["range"] == "Any"
-    assert classes["Any"] == {"name": "Any", "class_uri": "linkml:Any"}
+    assert classes["Any"]["class_uri"] == "linkml:Any"
 
 
 def test_download_refuses_names_that_would_clash():
@@ -339,3 +339,115 @@ def test_namespace_is_the_pages_site():
     schema = convert_nomad(document([cls("C", [])])).schema
     assert schema["prefixes"]["nomadsim"] == "https://ebb2675.github.io/schema-studio/linkml/nomadsim/"
     assert schema["id"] == f"https://ebb2675.github.io/schema-studio/linkml/nomad-simulations/{M}"
+
+
+@pytest.mark.parametrize('dtype,target', [('builtins.float', 'double'), ('numpy.float32', 'float'),
+    ('numpy.float64', 'double'), ('numpy.uint64', 'integer'), ('numpy.bool_', 'boolean'), ('numpy.str_', 'string')])
+def test_precision_and_width(dtype, target):
+    result = convert_nomad(document([cls('C', [quantity('value', dtype)])]))
+    slot = result.schema['classes'][f'{M}.C']['attributes']['value']
+    assert slot['range'] == target
+    assert slot['annotations']['source_type'] == dtype
+
+
+def test_large_integer_bounds_are_exact():
+    limit = 2**63 - 1
+    dtype = json.dumps(dict(type_kind='custom', type_data='Bounded', type_dtype='int64', type_bound=f'[0,{limit}]'))
+    result = convert_nomad(document([cls('C', [quantity('value', dtype)])]))
+    slot = result.schema['classes'][f'{M}.C']['attributes']['value']
+    assert slot['maximum_value'] == limit
+    assert isinstance(slot['maximum_value'], int)
+    assert yaml.safe_load(dump_yaml(result.schema, profile='p', source={}, tools={}))['classes'][f'{M}.C']['attributes']['value']['maximum_value'] == limit
+
+
+def test_runtime_semantics_and_reference_edits_survive_export():
+    from api.sources.edits import apply_edit, EditError
+    facts = dict(derived=True, derived_callable='pkg.calculate', virtual=True, flexible_unit=True,
+                 dimensionality='[length]', cached=True, variable=True, use_full_storage=True,
+                 coordinate_frame='cartesian', per_atom=True)
+    ref = dict(name='ref', kind='quantity', range=dict(kind='class', name=f'{M}.Target'),
+               annotations=dict(reference_kind='quantity', reference_target_section=f'{M}.Target', reference_target_quantity='value'))
+    result = convert_nomad(document([cls('Target', [quantity('value')]), cls('C', [ref, quantity('computed', unit='meter', annotations=facts)])]))
+    schema = result.schema
+    attrs = schema['classes'][f'{M}.C']['attributes']
+    assert attrs['ref']['range'] == 'string'
+    assert 'inlined' not in attrs['ref']
+    assert 'unit' not in attrs['computed'] and 'readonly' not in attrs['computed']
+    assert json.loads(attrs['computed']['annotations']['source_annotations']) == facts
+    def edit(op, target, **payload):
+        apply_edit(schema, dict(op=op, target=target, payload=payload), rules='nomad')
+    with pytest.raises(EditError, match='still used'):
+        edit('remove_class', f'{M}.Target')
+    edit('rename_class', f'{M}.Target', new_name='Renamed')
+    edit('rename_attribute', f'{M}.Renamed', attribute='value', new_name='new_value')
+    ref_annotations = attrs['ref']['annotations']
+    assert ref_annotations['reference_target_section'] == f'{M}.Renamed'
+    assert ref_annotations['reference_target_quantity'] == 'new_value'
+    with pytest.raises(EditError, match='still used'):
+        edit('remove_attribute', f'{M}.Renamed', attribute='new_value')
+    edit('set_range', f'{M}.C', attribute='ref', dtype='float')
+    assert attrs['ref']['range'] == 'double'
+    assert 'reference_target_section' not in attrs['ref']['annotations']
+    loaded = yaml.safe_load(dump_yaml(schema, profile='p', source={}, tools={}))
+    assert json.loads(loaded['annotations']['conversion_report']) == result.report
+    assert loaded['classes'][f'{M}.C']['attributes']['computed']['annotations'] == attrs['computed']['annotations']
+
+
+def test_linkml_instance_reference_containment_and_any():
+    from linkml_runtime.processing.referencevalidator import ReferenceValidator
+    ref = dict(name='ref', kind='quantity', range=dict(kind='class', name=f'{M}.Item'))
+    result = convert_nomad(document([cls('Item', [quantity('name')]), cls('C', [
+        ref, subsection('items', f'{M}.Item', True), subsection('first', f'{M}.Item', False),
+        quantity('unknown', 'custom.Unknown')])]))
+    attrs = result.schema['classes'][f'{M}.C']['attributes']
+    assert attrs['items']['inlined_as_list'] is True
+    assert attrs['first']['inlined'] is True
+    validator = ReferenceValidator(view(result.schema))
+    for reference in ('../run/0/system/1', '../uploads/u/archive/e#/data/value'):
+        instance = dict(ref=reference, items=[dict(name='one'), dict(name='two')], first=dict(name='first'), unknown={'nested': [1, True]})
+        assert validator.normalize(instance, target=f'{M}.C') == instance
+        assert not validator.validate(instance, target=f'{M}.C').results
+
+
+@pytest.mark.parametrize('dtype', ['builtins.complex', 'builtins.bytes', 'numpy.float128', 'numpy.complex64',
+    'numpy.datetime64', 'nomad.metainfo.data_type.JSON', 'nomad.metainfo.data_type.Any',
+    'nomad.metainfo.data_type.Bytes', 'custom.MyDatatype'])
+def test_unsupported_datatypes_have_explicit_ranges_and_exported_diagnostics(dtype):
+    result = convert_nomad(document([cls('C', [quantity('value', dtype)])]))
+    slot = result.schema['classes'][f'{M}.C']['attributes']['value']
+    assert slot['range'] == 'Any'
+    assert slot['annotations']['source_type'] == dtype
+    assert result.schema['classes']['Any']['class_uri'] == 'linkml:Any'
+    assert all(row['path'] == f'{M}.C.value' for row in result.report)
+    assert any('unmapped source type' in row['reason'] for row in result.report)
+    assert json.loads(result.schema['annotations']['conversion_report']) == result.report
+
+
+def test_any_installed_validator_limitation_is_explicit():
+    from linkml_runtime.processing.referencevalidator import ReferenceValidator
+    result = convert_nomad(document([cls('C', [quantity('value', 'custom.Unknown')])]))
+    validator = ReferenceValidator(view(result.schema))
+    assert validator.validate({'value': 42}, target=f'{M}.C').results
+    assert any('does not accept all scalar or list values' in row['reason'] for row in result.report)
+
+
+def test_editor_datatypes_match_import_mapping():
+    from api.sources.edits import NOMAD_DTYPES
+    from api.sources.to_linkml.nomad import _datatype
+    from api.sources.to_linkml.common import Report
+    for spec in NOMAD_DTYPES.values():
+        slot = {}
+        report = Report()
+        _datatype(slot, spec['source_type'], 'C.value', report)
+        assert slot['range'] == spec['range']
+        assert not report.rows
+
+
+def test_multidimensional_instance_tooling_limit_does_not_flatten_schema():
+    from linkml_runtime.processing.referencevalidator import ReferenceValidator
+    result = convert_nomad(document([cls('C', [quantity('matrix', FLOAT64, shape=[2, 2])])]))
+    validator = ReferenceValidator(view(result.schema))
+    with pytest.raises(NotImplementedError, match='List of Lists'):
+        validator.validate({'matrix': [[1., 2.], [3., 4.]]}, target=f'{M}.C')
+    assert any('does not support nested lists' in row['reason'] for row in result.report)
+    assert result.schema['classes'][f'{M}.C']['attributes']['matrix']['array']['exact_number_dimensions'] == 2

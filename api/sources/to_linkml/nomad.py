@@ -42,12 +42,12 @@ from .common import (
 NOMAD_PREFIXES = {"nomad-simulations": "nomadsim", "nomad-measurements": "nomadmeas"}
 DISPLAY_ANNOTATIONS = ("display_dtype", "display_card", "display_shape")
 
-# (type_kind, type_data) -> LinkML type. None: kept as a source fact only.
+# (type_kind, type_data) -> LinkML type. None: explicit Any plus a diagnostic.
 TYPE_RANGES: dict[tuple[str, str], str | None] = {
     ("python", "str"): "string",
     ("python", "bool"): "boolean",
     ("python", "int"): "integer",
-    ("python", "float"): "float",
+    ("python", "float"): "double",
     ("python", "complex"): None,
     ("numpy", "int32"): "integer",
     ("numpy", "int64"): "integer",
@@ -62,18 +62,22 @@ TYPE_RANGES: dict[tuple[str, str], str | None] = {
     ("custom", "nomad.metainfo.data_type.Any"): None,
     ("custom", "nomad.metainfo.data_type.Bytes"): None,
 }
+TYPE_RANGES.update({("numpy", name): "integer" for name in
+                    ("int8", "int16", "uint8", "uint16", "uint32", "uint64", "int_", "uint", "intp", "uintp", "byte", "short", "intc", "longlong", "ubyte", "ushort", "uintc", "ulonglong")})
+TYPE_RANGES[("numpy", "bool_")] = "boolean"
+
 # Settings of a bounded number type that LinkML's minimum/maximum express exactly.
 _PLAIN_BOUND = {"type_bound_clamp": False, "type_bound_on_violation": "raise", "type_bound_slack": 0.0}
 _BOUND = re.compile(r"^([\[(])\s*([^,\s]*)\s*,\s*([^,\s\])]*)\s*([\])])$")
 
 
 def _number(text: str) -> int | float:
-    value = float(text)
-    return int(value) if value.is_integer() and re.fullmatch(r"[+-]?\d+", text) else value
+    return int(text) if re.fullmatch(r"[+-]?\d+", text) else float(text)
 
 
 def _datatype(slot: dict[str, Any], raw: str, path: str, report: Report) -> None:
     """Set the LinkML range (and bounds) for a NOMAD datatype, or report what is lost."""
+    slot["range"] = "Any"
     try:
         data = json.loads(raw)
     except ValueError:
@@ -95,6 +99,8 @@ def _datatype(slot: dict[str, Any], raw: str, path: str, report: Report) -> None
         report.partial(path, f"unmapped source type: {data['type_kind']} {data['type_data']}")
         return
     slot["range"] = target
+    if data["type_data"] == "nomad.metainfo.data_type.Capitalized":
+        report.partial(path, "capitalization normalization retained in source_type only")
     if extra:
         report.partial(path, f"source type settings kept in source_type only: {', '.join(sorted(extra))}")
 
@@ -136,22 +142,42 @@ def _attribute(prefix: str, owner: str, raw: dict[str, Any], report: Report) -> 
         "source_kind": raw["kind"],
         "source_range": json_text(range_),
     }
-    if range_["kind"] == "datatype":
+    source_annotations = dict(raw.get("annotations") or {})
+    reference = source_annotations.get("reference_kind") or (raw["kind"] == "quantity" and range_["kind"] == "class")
+    if reference:
+        # NOMAD serializes archive paths, not identifiers of the target class.
+        slot["range"] = "string"
+        annotations["reference_kind"] = str(source_annotations.pop("reference_kind", "section"))
+        target = source_annotations.pop("reference_target_section", None)
+        if target is not None or range_["kind"] == "class":
+            annotations["reference_target_section"] = str(target or range_["name"])
+        if "reference_target_quantity" in source_annotations:
+            annotations["reference_target_quantity"] = str(source_annotations.pop("reference_target_quantity"))
+        report.partial(path, "serialized reference retained as string; native LinkML reference validation does not reproduce NOMAD archive path and cross-entry resolution")
+    elif range_["kind"] == "datatype":
         annotations["source_type"] = range_["name"]
         _datatype(slot, range_["name"], path, report)
     else:
         slot["range"] = range_["name"]
     if raw["kind"] == "subsection":
+        slot["inlined"] = True
         slot["multivalued"] = bool(raw.get("repeats"))
+        if slot["multivalued"]:
+            slot["inlined_as_list"] = True
     if "unit" in raw:
         annotations["source_unit"] = raw["unit"]
-        unit(slot, raw["unit"], path, report)
+        if not source_annotations.get("flexible_unit"):
+            unit(slot, raw["unit"], path, report)
     if "shape" in raw:
         annotations["source_shape"] = json_text(raw["shape"])
+        if len(raw["shape"]) > 1:
+            report.partial(path, "multidimensional array preserved; LinkML Runtime 1.11.1 reference validator does not support nested lists")
         expression = array(raw["shape"], path, report)
         if expression is not None:
             slot["array"] = expression
-    source_annotations = dict(raw.get("annotations") or {})
+    for key in ("derived", "virtual", "cached", "flexible_unit", "dimensionality", "variable", "use_full_storage"):
+        if source_annotations.get(key):
+            report.partial(path, f"NOMAD {key} runtime or storage semantics retained in source_annotations only")
     # The extractor states the NOMAD type of enum quantities this way.
     if "source_type" in source_annotations and "source_type" not in annotations:
         annotations["source_type"] = str(source_annotations.pop("source_type"))
@@ -222,7 +248,14 @@ def convert_nomad(document: dict[str, Any], *, prefix: str | None = None) -> Con
         cls["annotations"] = annotations
         schema["classes"][name] = cls
 
+    for class_name, cls in schema["classes"].items():
+        for name, slot in cls.get("attributes", {}).items():
+            if slot.get("range") == "Any":
+                report.partial(f"{class_name}.{name}", "linkml:Any retains unknown representation; LinkML Runtime 1.11.1 reference validator does not accept all scalar or list values for this range")
+    if any(slot.get("range") == "Any" for cls in schema["classes"].values() for slot in cls.get("attributes", {}).values()):
+        schema["classes"]["Any"] = {"name": "Any", "class_uri": "linkml:Any"}
     report.rows.extend(check_inheritance(
         schema, {name: row["effective_attributes"] for name, row in records.items()}
     ))
+    schema_annotations["conversion_report"] = json_text(report.rows)
     return Conversion(schema=schema, report=report.rows)

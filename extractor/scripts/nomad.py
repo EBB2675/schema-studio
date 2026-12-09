@@ -451,6 +451,18 @@ def extract(
                         attribute.update(range={"kind": "class", "name": target},
                                          repeats=item.repeats)
                     else:
+                        for key in ("derived", "virtual", "cached", "flexible_unit", "dimensionality", "variable", "use_full_storage",
+                                    "semantic_type", "coordinate_frame", "per_atom", "spin_channel", "unit_normalized"):
+                            value = getattr(item, key, None)
+                            if value is None:
+                                value = (getattr(item, "m_annotations", None) or {}).get(key)
+                            if key == "derived" and hasattr(item, key):
+                                annotations[key] = value is not None and value is not False
+                                if (callable(value) and getattr(value, "__module__", None)
+                                        and getattr(value, "__qualname__", None) and "<" not in value.__qualname__):
+                                    annotations["derived_callable"] = identifier(value)
+                            elif value is not None:
+                                annotations[key] = value
                         dtype = item.type
                         if dtype is None:
                             raise ValueError("quantity has no source type")
@@ -472,7 +484,12 @@ def extract(
                             annotations["source_type"] = json.dumps(serialized, sort_keys=True)
                             range_ = {"kind": "enum", "name": attribute_path}
                         elif reference is not None:
+                            target_quantity = getattr(dtype, "target_quantity_def", None)
+                            annotations["reference_kind"] = "quantity" if target_quantity is not None else "section"
+                            if target_quantity is not None:
+                                annotations["reference_target_quantity"] = target_quantity.name
                             try:
+                                annotations["reference_target_section"] = identifier(section_class(reference))
                                 range_ = {"kind": "class", "name": enqueue(reference)}
                             except Exception as error:
                                 range_ = {"kind": "datatype", "name": annotations.get("display_dtype") or "Reference"}

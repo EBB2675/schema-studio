@@ -48,7 +48,7 @@ def test_whole_profile_converts(key, studio_home):
     if not schema_available(profile):
         pytest.skip(f"environment for {key} is not set up")
     snapshot = get_snapshot(profile)
-    assert len(snapshot["linkml"]["classes"]) == len(snapshot["extraction"]["classes"])
+    assert len(set(snapshot["linkml"]["classes"]) - {"Any"}) == len(snapshot["extraction"]["classes"])
 
 
 def test_whole_bam_datamodel_exports_and_loads(studio_home):
